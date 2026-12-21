@@ -3,18 +3,33 @@
 # x86-64) as a systemd service and shows its name and pairing code. Everything else (access mode, game server) is
 # set up from Apogee on your PC.
 #
+# The one command (downloads the newest release's agent for this machine; nothing else needed):
+#   curl -fsSL https://raw.githubusercontent.com/malyhin/apogee/main/server/install.sh | sudo bash
+#   ... | sudo bash -s -- --uninstall           remove it
+#   ... | sudo SATELLITE_VERSION=v1.0.0 bash    a particular release instead of the newest
+#
+# From a copy of the project (server/install.sh):
 #   sudo bash install.sh              install (or update the program; settings and pairings are kept)
 #   sudo bash install.sh --uninstall  remove it
-#
-# It's in the server folder of Apogee. If server/bin/satellite-agent-<arch> exists (a ready-made build), it's
-# used, and the server folder alone is enough; otherwise the agent is compiled here from the whole Apogee folder
-# (server/ and shared/): that needs Rust (offered below) and a few minutes.
+# There, a ready-made build in server/bin/satellite-agent-<arch> is used if present; otherwise the agent is
+# compiled here from the whole Apogee folder (server/ and shared/), which needs Rust (offered below) and a few
+# minutes; with neither, the newest release is downloaded as above.
 
 # works when started with sh, or without the executable mark (as after copying from Windows)
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -u
-SRC=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(cd "$SRC/.." && pwd) # the Apogee folder: the Rust workspace
+# the project's GitHub repository: where releases come from (SATELLITE_REPO=owner/name for a fork)
+REPO=${SATELLITE_REPO:-malyhin/apogee}
+RAW=https://raw.githubusercontent.com/$REPO/main
+# run from a file (a copy of the project), or piped in from curl (then there's no folder: SRC and ROOT are unset)
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  PIPED=0
+  SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  ROOT=$(cd "$SRC/.." && pwd) # the Apogee folder: the Rust workspace
+else
+  PIPED=1; SRC=/nonexistent; ROOT=/nonexistent
+fi
+ME="sudo bash install.sh"; [ $PIPED = 1 ] && ME="curl -fsSL $RAW/server/install.sh | sudo bash -s --"
 BIN=/usr/local/bin/satellite-agent
 ETC=/etc/satellite
 CONF=$ETC/agent.toml
@@ -24,11 +39,26 @@ PORT=${SATELLITE_PORT:-47860}
 
 say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31m!! %s\033[0m\n' "$*"; exit 1; }
-yesno() { local a d=$2; read -r -p "$1 [$( [ "$d" = y ] && echo Y/n || echo y/N )]: " a; a=${a:-$d}; [[ $a =~ ^[Yy] ]]; }
+# questions are read from the terminal: when piped in from curl, the script itself is on standard input. With no
+# terminal at all (a script running this), the suggested answer is taken.
+yesno() {
+  local a='' d=$2
+  { read -r -p "$1 [$( [ "$d" = y ] && echo Y/n || echo y/N )]: " a < /dev/tty; } 2>/dev/null || { a=$d; echo "$1: ${d/y/yes}" | sed 's/: n$/: no/'; }
+  a=${a:-$d}; [[ $a =~ ^[Yy] ]]
+}
+# downloads a URL to a file, with curl or wget
+fetch() {
+  if command -v curl >/dev/null; then curl -fsSL --proto =https --tlsv1.2 -o "$2" "$1"
+  elif command -v wget >/dev/null; then wget -q --https-only -O "$2" "$1"
+  else die "this needs curl or wget to download (sudo apt install curl)"; fi
+}
 
 [ "$(uname -s)" = Linux ] || die "the agent runs on Linux"
 command -v systemctl >/dev/null || die "this needs systemd (Raspberry Pi OS, Debian, Ubuntu, Fedora... all have it)"
-if [ "$(id -u)" != 0 ]; then echo "This needs root: running it again with sudo."; exec sudo -E bash "$0" "$@"; fi
+if [ "$(id -u)" != 0 ]; then
+  [ $PIPED = 1 ] && die "this needs root: put sudo before bash, as in: curl -fsSL $RAW/server/install.sh | sudo bash"
+  echo "This needs root: running it again with sudo."; exec sudo -E bash "${BASH_SOURCE[0]}" "$@"
+fi
 INVOKER=${SUDO_USER:-root}
 
 if [ "${1:-}" = --uninstall ]; then
@@ -49,8 +79,32 @@ PREBUILT=$SRC/bin/satellite-agent-$ARCH
 if [ -f "$PREBUILT" ]; then
   echo "Using the ready-made build in server/bin/."
   chmod +x "$PREBUILT"; NEWBIN=$PREBUILT
+elif [ ! -f "$ROOT/Cargo.toml" ] || [ ! -d "$ROOT/shared" ]; then
+  # no build and no source here: the release's own build, checked against the project's release key
+  VER=${SATELLITE_VERSION:-}
+  if [ -n "$VER" ]; then URL=https://github.com/$REPO/releases/download/$VER; else URL=https://github.com/$REPO/releases/latest/download; fi
+  ASSET=satellite-agent-$ARCH
+  TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+  echo "Downloading ${VER:-the newest release} from github.com/$REPO."
+  fetch "$URL/$ASSET" "$TMP/$ASSET" || die "couldn't download $URL/$ASSET (is there a release with a build for $ARCH?)"
+  fetch "$URL/$ASSET.sig" "$TMP/$ASSET.sig" || die "couldn't download its signature ($ASSET.sig)"
+  # the signature: "satellite-sig-v1 <base64>" over "satellite-update-v1\n<asset>\n<sha256 hex>\n", Ed25519
+  KEY=$(fetch "$RAW/server/keys/update.pub" /dev/stdout 2>/dev/null | grep -v '^#' | grep -v '^ *$' | head -1)
+  if [ -z "$KEY" ] || [ "$KEY" = NONE ]; then
+    die "the project has no release key yet (server/keys/update.pub), so the download can't be checked"
+  elif command -v openssl >/dev/null && openssl version 2>/dev/null | grep -q '^OpenSSL [3-9]'; then
+    printf 'satellite-update-v1\n%s\n%s\n' "$ASSET" "$(sha256sum "$TMP/$ASSET" | cut -d' ' -f1)" > "$TMP/msg"
+    sed -n 's/^satellite-sig-v1 //p' "$TMP/$ASSET.sig" | base64 -d > "$TMP/sig" 2>/dev/null
+    # the raw 32-byte public key, wrapped as the DER that openssl reads (the fixed Ed25519 header)
+    { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo "$KEY" | base64 -d; } > "$TMP/pub.der" 2>/dev/null
+    openssl pkeyutl -verify -pubin -inkey "$TMP/pub.der" -keyform DER -rawin -in "$TMP/msg" -sigfile "$TMP/sig" >/dev/null 2>&1 \
+      || die "the download's signature doesn't match the project's release key: not installing it"
+    echo "Signature checked."
+  else
+    echo "(OpenSSL 3 isn't here to check the signature; the download came over HTTPS from GitHub.)"
+  fi
+  chmod +x "$TMP/$ASSET"; NEWBIN=$TMP/$ASSET
 else
-  [ -f "$ROOT/Cargo.toml" ] && [ -d "$ROOT/shared" ] || die "no ready-made build in server/bin/, and not the whole Apogee folder to compile from (it needs shared/ too)"
   echo "Compiling it here (once; a few minutes on a Raspberry Pi)."
   BUILDER=$INVOKER; [ "$BUILDER" = root ] && BUILDER=$(stat -c %U "$ROOT")
   BHOME=$(getent passwd "$BUILDER" | cut -d: -f6)
@@ -64,8 +118,9 @@ else
     sudo -u "$BUILDER" -H bash -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' || die "rustup failed"
   fi
   # a clone of a GitHub repository: the agent checks that repository's releases for updates
-  REPO=$(sudo -u "$BUILDER" git -C "$ROOT" remote get-url origin 2>/dev/null | sed -nE 's#^.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
-  [ -n "$REPO" ] && echo "Updates will come from github.com/$REPO."
+  CLONED=$(sudo -u "$BUILDER" git -C "$ROOT" remote get-url origin 2>/dev/null | sed -nE 's#^.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
+  REPO=${CLONED:-$REPO}
+  echo "Updates will come from github.com/$REPO."
   sudo -u "$BUILDER" -H bash -c "cd '$ROOT' && SATELLITE_REPO='$REPO' '$CARGO' build --release -p satellite-agent 2>&1 | tail -3" || die "the build failed"
   NEWBIN=$ROOT/target/release/satellite-agent
   [ -x "$NEWBIN" ] || die "the build didn't produce $NEWBIN"
@@ -119,9 +174,10 @@ echo "   └──────────────────────�
 printf '\033[0m'
 echo
 if [ -n "$CODE" ]; then
-  echo "On your PC, open Satellite, choose Add device, pick \"$NAME\" and type the code."
-  echo "The setup (access mode, game server) continues in the manager."
+  echo "On your PC, open Apogee, choose Add device, pick \"$NAME\" and type the code."
+  echo "The setup (access mode, game server) continues in Apogee."
 else
   echo "Already paired with a manager. To add another one: sudo satellite-agent pair"
 fi
-echo "Log: journalctl -u satellite-agent -f      Remove: sudo bash install.sh --uninstall"
+echo "Log: journalctl -u satellite-agent -f"
+echo "Remove: $ME --uninstall"

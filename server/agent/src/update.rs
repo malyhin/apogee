@@ -17,8 +17,15 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PUBKEY_FILE: &str = include_str!("../../keys/update.pub");
-/// The GitHub repository releases come from ("owner/name"), set by the release build (SATELLITE_REPO).
-pub const BUILT_REPO: Option<&str> = option_env!("SATELLITE_REPO");
+/// The project's GitHub repository ("owner/name"): where releases come from, unless a build names another
+/// (SATELLITE_REPO, which the release workflow sets to the repository it runs in, for forks).
+pub const DEFAULT_REPO: &str = "malyhin/apogee";
+pub fn built_repo() -> &'static str {
+    match option_env!("SATELLITE_REPO") {
+        Some(r) if !r.trim().is_empty() => r,
+        _ => DEFAULT_REPO,
+    }
+}
 pub const UNIT_UPDATE: &str = "/etc/systemd/system/satellite-agent-update.service";
 pub const UNIT_UPDATE_PATH: &str = "/etc/systemd/system/satellite-agent-update.path";
 pub const UNIT_ROLLBACK: &str = "/etc/systemd/system/satellite-agent-rollback.service";
@@ -103,7 +110,7 @@ pub fn parse_version(v: &str) -> (u64, u64, u64) {
 }
 
 fn repo_or_default(repo: &str) -> anyhow::Result<String> {
-    let r = if repo.is_empty() { BUILT_REPO.unwrap_or("") } else { repo };
+    let r = if repo.trim().is_empty() { built_repo() } else { repo.trim() };
     let ok = r.split('/').count() == 2 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)) && !r.contains("..");
     if !ok {
         anyhow::bail!("which GitHub repository? (\"owner/name\"; this agent wasn't built with one)");

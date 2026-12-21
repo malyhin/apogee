@@ -68,8 +68,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
         working-directory: manager/src-tauri
-      - run: mkdir out; copy manager\src-tauri\target\release\apogee.exe out\Apogee.exe
-        shell: cmd
+      - name: Name it Apogee.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item manager/src-tauri/target/release/apogee.exe out/Apogee.exe
       - uses: actions/upload-artifact@v4
         with:
           name: apogee-windows

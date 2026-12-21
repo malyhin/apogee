@@ -15,6 +15,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const CLIENT_NAME: &str = "Apogee";
+/// The project's GitHub repository: where agent releases come from, unless the build names another (SATELLITE_REPO).
+const DEFAULT_REPO: &str = "malyhin/apogee";
 
 struct Device {
     session: Arc<Session>,
@@ -615,7 +617,7 @@ fn manager_info(app: State<'_, App>) -> serde_json::Value {
         "short_fp": satellite_proto::short_fp(&app.store.identity.fingerprint),
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": app.store.dir.to_string_lossy(),
-        "repo": option_env!("SATELLITE_REPO").unwrap_or(""),
+        "repo": match option_env!("SATELLITE_REPO") { Some(r) if !r.trim().is_empty() => r, _ => DEFAULT_REPO },
     })
 }
 

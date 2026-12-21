@@ -98,16 +98,21 @@ Windows warns about the `.exe` the first time ("Windows protected your PC"), bec
 ## 7. Put the agent on devices
 
 A device's agent must include your public key before it can take updates, so each device gets it installed once
-from this repository, in either of two ways:
+from this repository:
 
-- **Ready-made:** download `satellite-agent-aarch64` (Raspberry Pi and other ARM) or `satellite-agent-x86_64`
+- **One command** (the usual way): `curl -fsSL https://raw.githubusercontent.com/malyhin/apogee/main/server/install.sh | sudo bash`.
+  It downloads the newest release's build for the device's processor and checks its signature with the public
+  key in `server/keys/update.pub`.
+- **Ready-made, by hand:** download `satellite-agent-aarch64` (Raspberry Pi and other ARM) or `satellite-agent-x86_64`
   from the release, put it in `server/bin/` of a copy of the project on the device, and run
   `sudo bash server/install.sh`. That build already knows your repository.
-- **Compiled on the device:** `git clone https://github.com/YOU/apogee.git`, then
+- **Compiled on the device:** `git clone https://github.com/malyhin/apogee.git`, then
   `cd apogee && sudo bash server/install.sh`. The agent learns the repository from the clone.
 
-Then Apogee → the device → **Settings → Agent updates** shows the version and checks for new ones. If it says it
-doesn't know where releases come from, set `YOU/apogee` in Apogee's own **Settings → Updates**.
+Then Apogee → the device → **Settings → Agent updates** shows the version and checks for new ones. The
+repository is built into the agent and the app (`malyhin/apogee`, in `server/agent/src/update.rs`,
+`manager/src-tauri/src/main.rs` and `server/install.sh`); a fork changes it there, or sets it in Apogee's
+**Settings → Updates**.
 
 ## Each new release after that
 

@@ -58,7 +58,15 @@ details.
 
 ## The agent on a device
 
-Copy the Apogee folder to the device (or `git clone` your repository), then:
+One command on the device downloads the newest release's agent, checks its signature against the project's
+release key, and installs it:
+```bash
+curl -fsSL https://raw.githubusercontent.com/malyhin/apogee/main/server/install.sh | sudo bash
+```
+`... | sudo bash -s -- --uninstall` removes it; `... | sudo SATELLITE_VERSION=v1.0.0 bash` installs a particular
+release. Running it again updates the program and keeps the setup.
+
+Or, from a copy of the project (copied over, or `git clone`d), which also works without releases:
 ```bash
 cd apogee
 sudo bash server/install.sh

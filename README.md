@@ -21,19 +21,20 @@ network, pairs with them, and gives you everything in one window.
   built-in editor (the one VS Code uses).
 - **Setup in the app:** pick a game server (Rust via Steam on x86-64, or the Ferrite package on ARM) and how much
   Apogee may do on the device.
-- **Signed updates** for the agent, from your GitHub releases, with an automatic rollback.
+- **Signed updates** for the agent, from GitHub releases, with an automatic rollback.
 - **Themes:** presets, or your own colours, gradients, pictures and CSS ([how](docs/ThemeGuide.md)).
 - **Safe by design:** pairing with a code shown on the device, pinned TLS on both sides, passwords, and an audit
   log. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Quick start
 
-**1. On the device** (copy this folder there, or `git clone` it):
+**1. On the device** (Linux, arm64 or x86-64, with systemd):
 ```bash
-cd apogee
-sudo bash server/install.sh
+curl -fsSL https://raw.githubusercontent.com/malyhin/apogee/main/server/install.sh | sudo bash
 ```
-It installs the agent, Satellite, and shows the device's name and a pairing code.
+It downloads the newest release of the agent, Satellite, checks its signature, installs it, and shows the
+device's name and a pairing code. (To build it on the device instead: `git clone` this repository and run
+`sudo bash server/install.sh` in it.)
 
 **2. On the Windows PC** (needs [Rust](https://rustup.rs) and Visual Studio Build Tools with *Desktop development
 with C++*):
