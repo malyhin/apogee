@@ -1,0 +1,19 @@
+[package]
+name = "satellite-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Satellite manager core: finds agents, pairs, logs in, sends requests, carries terminal streams"
+
+[dependencies]
+satellite-proto = { path = "../proto" }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+mdns-sd = { workspace = true }

@@ -1,0 +1,10 @@
+# Keep LF line endings in the repository and in checkouts, also on Windows: install.sh and the agent's files run
+# on Linux, where a CRLF line ending breaks bash ("$'\r': command not found").
+* text=auto eol=lf
+*.ps1 text eol=crlf
+
+# binaries
+*.png binary
+*.ico binary
+*.exe binary
+*.gz binary

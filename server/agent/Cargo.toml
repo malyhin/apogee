@@ -1,0 +1,33 @@
+[package]
+name = "satellite-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Satellite agent: runs a game server on a Linux machine and lets a paired manager control it"
+
+[dependencies]
+satellite-proto = { path = "../../shared/proto" }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+mdns-sd = { workspace = true }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+argon2 = "0.5"
+nix = { version = "0.29", features = ["term", "process", "signal", "user", "fs", "ioctl", "hostname", "fs"] }
+libc = "0.2"
+# signatures on agent updates (ring is rustls's own crypto already)
+ring = "0.17"
+base64 = { workspace = true }
+# HTTPS to GitHub (updates), Steam (reachability) and webhooks (alerts); rustls with its bundled root certificates
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

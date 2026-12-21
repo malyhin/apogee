@@ -1,0 +1,49 @@
+# Builds ready-made binaries on every push: Satellite, the agent, for Linux arm64 / x86-64 (static, musl: runs on
+# any distribution) and Apogee, the Windows app. Download them from the run's "Artifacts"; put the agent in
+# server/bin/ on the device and install.sh uses it instead of compiling. (Releases: release.yml.)
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-unknown-linux-musl, arch: aarch64 }
+          - { target: x86_64-unknown-linux-musl, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cross --locked
+      - run: cross build --release --target ${{ matrix.target }} -p satellite-agent
+      - run: mkdir -p out && cp target/${{ matrix.target }}/release/satellite-agent out/satellite-agent-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: satellite-agent-${{ matrix.arch }}
+          path: out/satellite-agent-${{ matrix.arch }}
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+
+  manager-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+        working-directory: manager/src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apogee-windows
+          path: manager/src-tauri/target/release/apogee.exe

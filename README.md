@@ -1,0 +1,112 @@
+# Apogee
+
+Run and manage game servers on a Raspberry Pi or a Linux PC (arm64 or x86-64), from a Windows app.
+
+Apogee has two parts. **Satellite**, a small agent on the device, keeps the game servers running, holds their
+consoles and measures the machine, in about 5 MB of RAM. **Apogee**, the app on your PC, finds devices on your
+network, pairs with them, and gives you everything in one window.
+
+- **Instances:** several game servers on one device, each with its own folder, ports and console. Copy them,
+  or copy and move them between devices (the devices send the files straight to each other).
+- **Overview:** start, stop and restart each server; FPS, players, CPU, memory, temperature and disks, live or
+  as far back as the device keeps them (up to 3 months).
+- **Looking after Rust servers:** backups and restores, game updates on the branch you choose, wipes (keeping
+  the map or choosing another), schedules with in-game warnings, the players and the chat, and a check of
+  whether players can reach the server.
+- **Alerts** to Discord or any webhook, and as Windows notifications: crashes, servers that don't come back,
+  failed tasks, a full disk, a hot device.
+- **Limits:** a memory and CPU limit per instance, so one server can't starve the others.
+- **Server consoles** and **system terminals**, in tabs; console logs kept on the device, searchable.
+- **Files:** browse, drop files in from Windows, download as a zip, move, rename, unpack, a trash with undo, and a
+  built-in editor (the one VS Code uses).
+- **Setup in the app:** pick a game server (Rust via Steam on x86-64, or the Ferrite package on ARM) and how much
+  Apogee may do on the device.
+- **Signed updates** for the agent, from your GitHub releases, with an automatic rollback.
+- **Themes:** presets, or your own colours, gradients, pictures and CSS ([how](docs/ThemeGuide.md)).
+- **Safe by design:** pairing with a code shown on the device, pinned TLS on both sides, passwords, and an audit
+  log. See [docs/SECURITY.md](docs/SECURITY.md).
+
+## Quick start
+
+**1. On the device** (copy this folder there, or `git clone` it):
+```bash
+cd apogee
+sudo bash server/install.sh
+```
+It installs the agent, Satellite, and shows the device's name and a pairing code.
+
+**2. On the Windows PC** (needs [Rust](https://rustup.rs) and Visual Studio Build Tools with *Desktop development
+with C++*):
+```powershell
+cd apogee\manager\src-tauri
+cargo build --release
+.\target\release\apogee.exe
+```
+
+**3. In the app:** **Add device**, type the pairing code, create an account, and follow the setup.
+
+Everything else, from setup options to updating and building, is in the **[guide](docs/GUIDE.md)**.
+
+## Folder structure
+
+```
+apogee/
+├── server/                     Satellite, what runs on the device
+│   ├── agent/                  satellite-agent, the program on the device
+│   │   └── src/                main (commands, service), conn (each manager's connection),
+│   │                           instances (the list of servers), server (one server on a
+│   │                           terminal), games (game types and ports), peer (device-to-
+│   │                           device transfers), limits (cgroups), history and logs (stats
+│   │                           and consoles kept on disk), files and fileops (the file manager),
+│   │                           update (signed self-updates), backups, game (Rust updates, wipes,
+│   │                           maps), steam, schedule, alerts, players, reach, diag, net, events,
+│   │                           setup, stats, rcon, pty, state, config
+│   ├── cli/                    satellite-cli: a command-line manager for tests and scripts, and
+│   │                           the release signing (keygen, sign, verify)
+│   ├── keys/update.pub         the public half of the release key (agents check updates with it)
+│   └── install.sh              installs the agent on a device
+├── manager/                    Apogee, the Windows app (Tauri)
+│   ├── src-tauri/              its Rust side: commands for the window, transfers, dialogs,
+│   │   │                       release downloads, notifications
+│   │   ├── icons/              the app icons: the .exe's, the window's (white and black),
+│   │   │                       and the drawings they're made from (source/)
+│   │   └── tauri.conf.json     window, bundle and security settings
+│   ├── ui/                     the window: index.html, style.css, and the scripts
+│   │   ├── app.js              devices, overview, consoles, terminals, settings, setup
+│   │   ├── instances.js        instances: game types, their settings, new, copy, move
+│   │   ├── history.js          chart ranges, console logs, history settings, limits
+│   │   ├── manage.js           players, backups, schedules, game updates, wipes, reachability,
+│   │   │                       alerts, agent updates and diagnostics
+│   │   ├── files.js            the Files tab and the editor
+│   │   ├── themes.js           custom themes and their editor
+│   │   └── vendor/             xterm.js (terminals) and Monaco (the editor)
+│   └── test/mock.js            a stand-in backend, to try the window in a browser
+├── shared/                     used by both sides
+│   ├── proto/                  the wire protocol, identities, TLS pinning, pairing (SPAKE2),
+│   │                           the two-word device names
+│   └── core/                   the app's connection logic as a library (Apogee and satellite-cli):
+│                               sessions, device discovery, paired devices, settings and themes
+├── docs/
+│   ├── GUIDE.md                the full guide
+│   ├── ThemeGuide.md           making and sharing themes, with an example
+│   ├── SECURITY.md             how it's kept safe
+│   ├── AGENT-API.md            what the agent offers the app, request by request
+│   ├── RELEASING.md            the release key and making a release
+│   └── workflows/              the GitHub workflows, to copy into .github/workflows/
+├── .github/workflows/          builds the agents (arm64, x86-64) and the Windows app; releases
+├── Cross.toml                  settings for the arm64/x86-64 agent builds
+├── Cargo.toml                  the workspace (server and shared; the app has its own in manager/src-tauri)
+└── LICENSE                     GNU GPL v3
+```
+
+## License
+
+Apogee is free software under the [GNU General Public License v3.0](LICENSE) or later: you can use, share and
+change it, and copies or changed versions you share must stay under the same license, with their source.
+xterm.js and the Monaco editor (`manager/ui/vendor`) are MIT-licensed; their licenses are in that folder.
+
+## Special thanks
+
+<!-- Add the people and projects you'd like to thank here, one per line. -->
+
+- [Lumerivvu](https://github.com/Lumerivvu), for the app icons.

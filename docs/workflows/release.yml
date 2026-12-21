@@ -1,0 +1,89 @@
+# The release workflow (copy to .github/workflows/release.yml). On a tag like v1.0.0 it builds Satellite, the agent,
+# for both CPUs, signs each build with the release key, builds Apogee for Windows, and publishes a GitHub release
+# with all of them and the agents' .sig files. Agents install only builds whose signature matches
+# server/keys/update.pub.
+#
+# Once, before the first release:
+#   1. cargo run -p satellite-cli -- keygen
+#   2. put the public key into server/keys/update.pub (replacing NONE) and commit it
+#   3. GitHub → the repository → Settings → Secrets and variables → Actions → New repository secret:
+#      SATELLITE_SIGNING_KEY = the private key. Keep a copy offline too; never commit it.
+# Each release: set the version in Cargo.toml ([workspace.package] version), commit, then
+#   git tag v1.0.0 && git push && git push --tags
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} but Cargo.toml says $v"; exit 1; }
+          m=$(grep -m1 '^version' manager/src-tauri/Cargo.toml | cut -d'"' -f2)
+          [ "v$m" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} but manager/src-tauri/Cargo.toml says $m"; exit 1; }
+      - name: The release key is set up
+        run: |
+          grep -qv '^#' server/keys/update.pub && ! grep -q '^NONE' server/keys/update.pub || { echo "server/keys/update.pub has no key yet"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+
+  agent:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-unknown-linux-musl, arch: aarch64 }
+          - { target: x86_64-unknown-linux-musl, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cross --locked
+      - run: cross build --release --target ${{ matrix.target }} -p satellite-agent
+        env:
+          SATELLITE_REPO: ${{ github.repository }}
+      - run: mkdir -p out && cp target/${{ matrix.target }}/release/satellite-agent out/satellite-agent-${{ matrix.arch }}
+      - name: Sign
+        run: cargo run -q -p satellite-cli -- sign out/satellite-agent-${{ matrix.arch }}
+        env:
+          SATELLITE_SIGNING_KEY: ${{ secrets.SATELLITE_SIGNING_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.arch }}
+          path: out/*
+
+  manager:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+        working-directory: manager/src-tauri
+      - run: mkdir out; copy manager\src-tauri\target\release\apogee.exe out\Apogee.exe
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apogee-windows
+          path: out/*
+
+  release:
+    needs: [agent, manager]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" out/* --repo "${GITHUB_REPOSITORY}" --title "Apogee ${GITHUB_REF_NAME}" --generate-notes

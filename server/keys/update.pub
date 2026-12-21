@@ -1,0 +1,5 @@
+# The public key that signs Satellite agent releases (Ed25519, base64).
+# Make the key pair once:   cargo run -p satellite-cli -- keygen
+# Put the public key on the line below (replacing NONE), and the private key into the GitHub secret
+# SATELLITE_SIGNING_KEY. Until then, agents built from this repository refuse every update.
+Fa9L/7d/dCSeG98qqkCbsHfikbg0CizQCY8yDr0sKAc=

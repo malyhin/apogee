@@ -1,0 +1,38 @@
+[package]
+name = "apogee"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Apogee: find, pair with and control game-server devices running the Satellite agent"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+satellite-core = { path = "../../shared/core" }
+satellite-proto = { path = "../../shared/proto" }
+# custom-protocol: serve the bundled UI (what `tauri build` would switch on), so plain `cargo build --release` works
+# image-png: the window icon is swapped at runtime (white on a dark taskbar, black on a light one)
+tauri = { version = "2", features = ["custom-protocol", "image-png"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+# GitHub releases: agent builds for devices without internet (rustls; no OpenSSL to install on Windows)
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

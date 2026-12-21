@@ -1,0 +1,3 @@
+# cross (the release builds): pass the repository name into the build, so agents know where updates come from
+[build.env]
+passthrough = ["SATELLITE_REPO"]

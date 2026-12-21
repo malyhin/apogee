@@ -1,0 +1,17 @@
+# build output
+target/
+bin/
+manager/src-tauri/gen/
+*.pdb
+
+# logs and local files
+*.log
+.env
+
+# editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

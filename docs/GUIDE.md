@@ -1,0 +1,389 @@
+# Apogee guide
+
+Everything in detail: installing, setting up, using the app, and building. Apogee is the Windows app (called "the
+manager" below); Satellite is its agent on each device. For the short version, see the
+[README](../README.md). For how it's kept safe, see [SECURITY.md](SECURITY.md).
+
+- [How it fits together](#how-it-fits-together)
+- [Security in short](#security-in-short)
+- [The agent on a device](#the-agent-on-a-device)
+- [The Windows manager](#the-windows-manager)
+- [Adding and setting up a device](#adding-and-setting-up-a-device)
+- [Using it](#using-it)
+- [Files and the editor](#files-and-the-editor)
+- [App settings](#app-settings)
+- [Custom themes](#custom-themes)
+- [Updating](#updating)
+- [Building and testing](#building-and-testing)
+- [Next](#next)
+
+## How it fits together
+
+- **Agent** (Satellite, `satellite-agent`): a single small program on the device. It runs the game server, keeps its console,
+  measures the machine, and answers paired managers. About **5 MB of RAM**, idle or busy.
+- **Manager** (Apogee, for Windows): a desktop app. It finds devices on your network, pairs with them, and
+  shows the server, its console, a system terminal, files, live stats and the server's settings.
+
+```
+ ┌──────────── Windows PC ────────────┐        ┌────────────── Raspberry Pi ──────────────┐
+ │ Apogee (Tauri app)                  │  TLS   │ satellite-agent  (systemd service)        │
+ │  devices · overview · console ·     │◀──────▶│  ├─ game server on a pseudo-terminal      │
+ │  terminal · files · settings        │ 47860  │  ├─ RCON → 127.0.0.1 only (game figures)  │
+ └─────────────────────────────────────┘        │  └─ /proc, /sys (system figures)          │
+                 ▲  mDNS: "_satellite._tcp"      └──────────────────────────────────────────┘
+                 └───────────── finds devices on the local network
+```
+
+## Security in short
+
+Built to be safe on a network you don't fully trust, your own LAN included. [SECURITY.md](SECURITY.md) has the
+details.
+
+- **Pairing needs the device.** A new agent shows a one-time code (`sudo satellite-agent code`) that the manager
+  has to type. SPAKE2 turns it into a key without sending it, bound to both TLS certificates: an eavesdropper
+  learns nothing, a guesser gets 5 tries, and a machine in the middle is detected.
+- **Both sides pin each other's identity.** TLS 1.3 with Ed25519 certificates; a different device or manager is
+  refused.
+- **Paired device plus password.** Passwords are Argon2id hashes. Failed attempts are slowed down per address (up
+  to 15 minutes), and everything is recorded in `/var/lib/satellite/audit.log`.
+- **RCON never leaves the device.** It's bound to `127.0.0.1` with a password only the agent knows.
+- **Two access modes, chosen once:**
+  - *Server only*: the agent runs as the server's user, files are limited to the server folder, no system
+    terminal or power actions.
+  - *Full system*: the agent runs as root: files anywhere, system terminals (logged in as the user you choose, not
+    root), restart and shut down.
+
+  After setup no manager can change the mode, even with a stolen login: only `sudo satellite-agent reset-setup` on
+  the device itself reopens the setup.
+
+## The agent on a device
+
+Copy the Apogee folder to the device (or `git clone` your repository), then:
+```bash
+cd apogee
+sudo bash server/install.sh
+```
+Use `bash`: copying from Windows loses the file's "executable" flag, so `./server/install.sh` says
+"command not found". (The script also restarts itself in bash if started with `sh`.) With a ready-made build in
+`server/bin/`, the `server` folder alone is enough; compiling needs `shared/` too.
+
+The script only installs the agent:
+- If `server/bin/satellite-agent-<arch>` exists, it's used (the GitHub Actions build produces these). Otherwise it's
+  compiled on the device, and the script offers to install Rust: a few minutes on a Raspberry Pi, once.
+- It installs and starts the `satellite-agent` service, and offers to disable the older `ferrite-server` service
+  and to open the port (47860) in `ufw` for your local network only.
+
+At the end it shows the device's **name**, two Latin words such as *Aquila Ferox* (made from its key, so it's
+always the same for that device), and the **pairing code**. Everything else happens in the manager.
+
+`sudo bash server/install.sh --uninstall` removes it. Running the install again keeps the setup, the pairings and the
+account.
+
+| command on the device | does |
+|---|---|
+| `sudo satellite-agent code` | the device's name and the current pairing code |
+| `sudo satellite-agent pair` | a new pairing code (15 minutes), to add another manager |
+| `sudo satellite-agent status` | name, device ID, mode, paired managers, account, server |
+| `sudo satellite-agent reset-setup` | forgets the mode and server choice; the next manager to connect sets it up again |
+| `sudo satellite-agent forget-managers` | unpairs every manager |
+| `sudo satellite-agent reset-account` | deletes the account; the next pairing creates a new one |
+| `journalctl -u satellite-agent -f` | the agent's log |
+
+## The Windows manager
+
+Build it once (PowerShell). You need [Rust](https://rustup.rs) and the *Desktop development with C++* workload
+from Visual Studio Build Tools. Windows 10/11 already have WebView2.
+```powershell
+cd $HOME\Documents\Projects\apogee\manager\src-tauri
+cargo build --release
+.\target\release\apogee.exe
+```
+The first build takes several minutes. It's a single `.exe`: copy it anywhere, or pin it. Its identity, paired
+devices, settings and themes are kept in `%APPDATA%\dev.apogee.manager` (on its first start it takes the settings
+and themes from Satellite's old folder, `dev.satellite.manager`; devices are added again). The first time it looks
+for devices, Windows may ask whether to allow Apogee on private networks: allow it, or devices aren't found (typing the
+address still works).
+
+Icons, in `manager/src-tauri/icons/` (the drawings are in `source/`):
+- `window-white.png` and `window-black.png`: the window's icon, which follows the taskbar: white on a dark taskbar,
+  black on a light one (Windows' own mode, under *Settings → Personalization → Colors*).
+- `icon.ico` (16 to 256 px) and `icon.png` (1024 px): the `.exe`'s own icon, shown in Explorer and when pinned.
+  Windows can't switch this one with the theme, so it's the white version.
+
+The logo in the sidebar is the SVG in `manager/ui/index.html`.
+
+## Adding and setting up a device
+
+1. **Add device:** pick it from the list (or type its address). Check that the manager shows the same two-word name
+   the device showed, type the pairing code, create the account, and optionally give it a description (a note for
+   you, kept only in this manager; it can be changed later on its connect page or in its Settings tab).
+2. **Setup** (only the first time):
+   1. *Welcome:* the device's details. On a Raspberry Pi still on a 16 KB-page kernel, a button switches it to the 4 KB
+      kernel the Rust server needs (then restart the device and connect again).
+   2. *Access:* server only or full system.
+   3. *Game server:* the choices follow the device's processor.
+      - **Install Rust from Steam** (x86-64): the device downloads the official Linux server with SteamCMD
+        (about 10 GB; SteamCMD goes into the server user's `~/steamcmd`, and on Debian/Ubuntu the agent installs
+        the 32-bit runtime it needs, `lib32gcc-s1`). The folder gets a `start.sh` and a `server.env` (port, name,
+        players, map size, seed).
+      - **Rust already on the device** (x86-64): a folder with `RustDedicated`; it gets a `start.sh` and
+        `server.env` if it has none.
+      - **Install Rust (Ferrite) for ARM:** drop `ferrite-arm64.tar.gz` (made by `build.sh` in
+        arm64-rust-ferrite, on your PC) onto the window, or choose it. It's sent to the device (checked with
+        SHA-256), unpacked into the folder you pick and given to the server's user.
+      - **Rust already on the device** (ARM): the `ferrite-arm64` folder.
+      - **Another program:** a folder and a command.
+      - **None** (full mode only).
+
+      Then: the user it runs as (never root), whether it starts with the device, and whether it restarts after a
+      crash.
+   4. *This device:* the name shown in the manager and, in full mode, the user the terminals log in as.
+   5. *Finish:* the agent writes its settings, restarts in the chosen mode, and the manager reconnects by itself.
+
+## Using it
+
+Clicking **Apogee** at the top of the sidebar always goes back to the dashboard. In the sidebar, a connected
+device lists its **instances** under it.
+
+The device itself has four tabs:
+1. **Overview:** a card for each instance (state, ports, players, a Start or Stop button; click one to open it),
+   **New instance**, and the system's CPU, memory, swap, temperature, network and disks, every 2 seconds.
+2. **System terminal** (full mode): login shells on the device, in tabs. **+** adds one (numbered from the lowest
+   free number), **×** closes one.
+3. **Files:** see below.
+4. **Settings:** change the password, the device's description and details, restart or shut down the device
+   (full mode), and forget the device.
+
+Each instance has its own four:
+1. **Overview:** start, stop, restart or kill it (with a confirmation, which can be turned off), whether it starts
+   with the device and restarts after a crash; one chart (server FPS, CPU or memory) beside its figures (players,
+   entities, memory, CPU, threads, uptime); its ports and folder.
+2. **Console:** the server's own console, scrollback included. Typing works while it runs.
+3. **Files:** the device's Files tab, opened at the instance's folder.
+4. **Settings:** name, description, command, user, ports, `server.env`, copying and moving, deleting. **Save**
+   is greyed out until something changes. Leaving with unsaved changes (another tab, instance or device, the
+   dashboard, the app settings, disconnecting, or copying, moving or deleting) asks first: save, discard or stay.
+
+## Instances
+
+An instance is one game server: a folder, the command that starts it, the user it runs as, and its ports. It has a
+**name** (anything, shown everywhere) and an **identity**: lowercase letters, digits and dashes, unique on the
+device, like `weekly-wipe`. The identity names its folder (a new instance's folder is `<location>/<identity>`), its
+console logs and its settings on the device, and shows beside the name at the top of its page. It follows the name
+as you type until you type it yourself. It can change in the instance's Settings while the instance is stopped:
+the folder is renamed with it (if the folder had a name of its own, you're asked whether to rename it), and its
+console logs move along. A
+device runs as many as its memory allows. The server set up with the device becomes the first instance (devices
+set up before instances existed are converted on the agent's first start, with their ports read from
+`server.env`). The list is kept in `/var/lib/satellite/instances.json`.
+
+**New instance** (device overview) asks for a name, its identity, the game and a location:
+- **Rust (Ferrite)** on ARM: send the package from the PC (it's unpacked into the folder), or use a folder that's
+  already there.
+- **Rust** on x86-64: download it from Steam into the folder, or use a folder that's already there.
+- **Another program:** any server started with a command. A folder that doesn't exist yet is made empty.
+
+Folders go next to the first instance's folder by default; in server-only mode they must be inside it.
+
+Installing (sending a package, or downloading from Steam) runs in the background: **Continue in the background**
+closes the progress window, and the install shows under the device in the sidebar and as a card on its overview,
+with its progress. Clicking either opens the window again. It shows the latest line; **Show details** shows the
+whole log. When it's done, the instance is added and a message offers to open it; if it fails, the window says why
+and **Change and try again** reopens the form as you filled it in. Disconnecting stops the manager following an
+install (the device may still finish it; add the folder as an instance afterwards).
+
+**Ports.** Each instance has its own: for Rust a game, RCON, query and Rust+ app port (28015, 28016, 28017, 28082
+by default). You type them yourself; **Pick free ports** asks the device for a set that no instance has and
+nothing on the device is using right now (Rust's step by 100: 28115, 28215, …). The window warns when two
+instances share a port, and the device refuses to start an instance while another running one uses its ports,
+or while anything else on the device holds them. Satellite passes the ports to Rust on its command line (after
+`server.env`'s values, so they win); another program gets them as `SATELLITE_PORT_GAME` and so on.
+
+**Copy** (instance settings) makes a full copy on the same device: the whole folder, map and saves included, as a
+new instance with its own name, folder and ports. It has to be stopped first.
+
+**Copy to another device / Move to another device** sends the instance to another device this manager is
+connected to. The manager introduces the two devices: it tells the receiving device to expect the sending
+device's ID with a one-time token (valid 15 minutes), then tells the sending device to connect to it. The sending
+device connects to the receiving device's agent port directly, over TLS with both devices' certificates pinned,
+and streams the folder; the receiving device checks a SHA-256 of everything before adding the instance. The files
+never pass through the PC. A move removes the instance from the first device afterwards (its folder goes to the
+trash there). Rust (Ferrite) only goes to ARM devices and Rust only to x86-64 ones; another program can go
+anywhere (it's up to you whether it runs there). Moved and copied instances arrive with "start when the device
+starts" off.
+
+Deleting an instance (it has to be stopped) either keeps its folder or moves it to the trash.
+
+### Limits
+
+Each instance can have a memory limit (in GB) and a CPU limit (in CPU threads: 2.5 is two and a half threads'
+worth), in its Settings; both are off by default and apply at the next start. The limit covers the server and
+everything it starts. Past the memory limit the device swaps the server's memory out, and stops the server if that
+isn't enough (with "restart after a crash" on, it comes back); the CPU limit only slows it down. The console says at
+each start which limits apply.
+
+Limits use the kernel's control groups (cgroup v2): the agent's service manages the groups under its own
+(`Delegate=yes` in its systemd unit, added by server/install.sh), one per instance. Where that isn't possible, the
+instance's Settings say why and the instance runs without limits:
+- an older system with cgroup v1;
+- a kernel with the memory controller turned off: on a Raspberry Pi, add `cgroup_enable=memory` to
+  `/boot/firmware/cmdline.txt` and restart;
+- the agent not running as its service.
+
+## History
+
+Each device keeps, for as long as its Settings say (**History on this device**: off, 1 day, 3 days, 1 week,
+2 weeks, 1 month or 3 months; 1 week to start with):
+- **Stats:** the system's CPU, memory, temperature and network, and each running instance's CPU, memory, server
+  FPS and players, as one-minute averages (about 0.3 MB a day). The charts on the overviews then offer 1 h, 6 h,
+  24 h, 7 days, 30 days and 90 days next to Live, as far back as stats are kept. Gaps are times the device or the
+  instance was off.
+- **Console logs:** everything each instance's console shows, one file a day (at most 256 MB a day). In an
+  instance's Console tab, **Logs** lists the days: read one (the end first, **Load earlier** for more), search
+  every day at once, or save a day to the PC as a text file. Colour codes are taken out, and a status line that
+  redraws itself shows as it last looked.
+
+Lowering either setting, or turning it off, deletes what's older at once (it asks first); otherwise older days go
+every hour. Deleting an instance deletes its logs. Days are the device's own (its time zone).
+
+## Looking after servers
+
+The device does all of this on its own (schedules and alerts run whether the manager is open or not); the manager
+shows it. Each instance has **Players**, **Backups** and **Schedules** tabs, and its Overview has **Game
+version**, **Wipe** and **Can players reach it?**. Each device has an **Alerts** tab, and its Settings have
+**Agent updates** and **Diagnostics**. Long jobs (backups, restores, updates, wipes) show in Activity at the bottom
+of the sidebar and on the instance's own pages. The requests behind them: [AGENT-API.md](AGENT-API.md) (also
+usable with `satellite-cli do`). An agent from before this doesn't have them: the manager hides these tabs and
+says to reinstall the agent once.
+
+- **Backups** in `.backups/<identity>/` beside the instances (so they show in Files and can be downloaded). A
+  running Rust server saves first and keeps running. "Saves" holds the world, player data, plugins and settings;
+  "full" the whole folder. Restoring takes a "before-restore" backup first. The newest 10 automatic backups are
+  kept per instance (changeable; manual ones are never deleted automatically).
+- **Game updates** for Rust (x86-64) through SteamCMD, on a branch of your choice per instance (public,
+  staging, aux…), with an "is there an update?" check that lists every branch and its latest build.
+- **Wipes:** the map (and its entities and player positions), optionally blueprints, optionally a new seed.
+  Player identities, Rust+ pairings and the server's cfg/ stay.
+- **Schedules** run by the device: restart, start, stop, backup, update (optionally only when there's a new
+  build), check for updates, wipe (optionally updating first), or a command. Daily, on chosen weekdays, on the
+  n-th weekday of the month (Rust's forced wipe: the first Thursday), or every few hours; in the device's local
+  time. Players are warned in game beforehand (for example 30, 10, 5 and 1 minutes before).
+- **Alerts** to a Discord channel and/or any webhook, and kept on the device for the manager: a crash, a server
+  that didn't come back (after a restart, update or wipe), a failed scheduled task, a nearly full disk (90%), a
+  hot device (80 °C), an available update, an agent update (or its rollback). The manager shows new ones at the
+  bottom of the window and as Windows notifications while it's in the background (both can be turned off in its
+  Settings), counts unread ones on the Alerts tab, and, on connecting, tells you about any that came while it
+  was closed.
+- **Reachability:** asks Steam whether it lists the server at the device's public address, and if not, which
+  ports to forward to which address.
+- **Players** over RCON: who's online, kick, ban and unban, owners and moderators, messages to everyone, any
+  command, and the chat as it happens.
+- **Diagnostics:** one file for a bug report, secrets left out.
+
+## Agent updates
+
+Agents update themselves from signed builds: from the GitHub release (the device downloads it) or sent by the
+manager (for devices without internet: the PC downloads the release and sends it). Check from the device's
+Settings → Agent updates; the repository releases come from is built into release builds, or set in the app's
+Settings → Updates. The manager reconnects by itself once the new agent is up. Only builds signed with the release key (`server/keys/update.pub`) are
+installed. The new agent must run on the device before it replaces the old one, and if it then fails to start
+five times within five minutes, the device goes back to the previous agent by itself. Installing the agent once
+with this version of server/install.sh sets this up (it adds two small services: one installs a checked update, one rolls
+back). Making releases: [RELEASING.md](RELEASING.md).
+
+## Files and the editor
+
+The device's files: in server-only mode the server folder and nothing else; in full mode, everything.
+
+- **Browse** with the path bar, double-click to open, Backspace to go up. Click, Ctrl-click and Shift-click
+  select; Ctrl+A selects all.
+- **Upload:** drop files or whole folders from Windows onto the list, or onto a folder in it, or use **Upload**.
+  Something with the same name is only replaced after you agree.
+- **Download:** select, then **Download** (or right-click). One file saves as itself; several, or a folder, save
+  as one .zip, built on the PC as it arrives. A Save dialog asks where; every file is checked with SHA-256.
+- **Move and copy:** drag items onto a folder or onto a part of the path above (hold Ctrl to copy), or use
+  Ctrl+C / Ctrl+X and Ctrl+V.
+- **Rename** (F2), **New folder / New file**, **Unpack here** for .zip, .tar, .tar.gz, .tgz, .tar.xz and .tar.bz2
+  (an archive with one top folder unpacks as that folder; anything else goes into a new folder named after it, so
+  nothing is overwritten or spilled). .tar.xz and .tar.bz2 need `xz` and `bzip2` on the device.
+- **Delete** moves to a `.satellite-trash` folder near the item (beside the server, in a home folder, or the
+  agent's own), with **Undo** right after. **Trash** opens it; items there can be moved back or deleted for good.
+- **Edit:** text files open in an editor beside the list, the one VS Code uses (Monaco): syntax colours for C#,
+  Lua, JSON, YAML, INI, shell, Python and more, find and replace, multiple cursors, tabs. **Ctrl+S** saves
+  straight to the device. If the file changed on the device since you opened it (the server rewrote its config,
+  say), saving asks first: keep yours, or reload theirs.
+
+## App settings
+
+The settings button at the bottom of the sidebar opens the app's own settings:
+
+- theme (light, dark, or follow Windows) and a [custom theme](#custom-themes);
+- interface size, from 50% to 150% (100% is the standard), and the sidebar's width (or drag the sidebar's edge;
+  a double-click on the edge resets it);
+- what opens at start (the dashboard or the last device), and whether the dashboard lists devices on the network
+  that aren't added;
+- terminals: text size, scrollback, blinking cursor;
+- editor: text size, line wrap, minimap;
+- overview: how far back the charts go, °C or °F;
+- a confirmation before stopping, restarting or killing a server, and crash alerts.
+
+They're kept in `settings.json` next to the paired devices.
+
+## Custom themes
+
+Under **Settings → Custom theme**: presets (Midnight, Moss, Graphite, Ember) or your own. **New theme** (or
+**Edit**) opens an editor beside the window, so every change shows as you make it:
+
+- **Colours and type:** accent, text, backgrounds, lines, the status colours, and any installed font for text,
+  titles and code.
+- **Parts:** buttons, main buttons, the sidebar, cards, text fields, the selected tab, dialogs, terminals and more.
+  Each can have a background that is a colour (with transparency), a gradient (straight or round, up to five
+  colours), or a picture: filling it, fitted, tiled, stretched, or **a part of it**, chosen by dragging inside a
+  frame shaped like that part and zooming. A tint over a picture keeps text readable. Text, border colour and
+  corner roundness too. **Pick a part** lets you click anything in the window to edit it.
+- **CSS:** anything else, in the same editor as files; it applies after the rest.
+
+Themes are saved in `themes/` next to the paired devices (pictures are shrunk and stored inside the theme).
+**Export** writes a `.apogee-theme.json` to share; **Import** reads those (and `.satellite-theme.json` from before
+the rename), or plain `.css` files the way Vencord themes are shared. Making one, step by step, with an example:
+[ThemeGuide.md](ThemeGuide.md).
+
+## Updating
+
+Update the agent and the app together: they speak the same protocol version, and the app says which side to
+update if they don't match. Once a device runs an agent with updates (and your releases are signed: see
+[RELEASING.md](RELEASING.md)), its Settings → **Agent updates** installs new versions from GitHub.
+
+Otherwise, from PowerShell on the PC, copying the project to the device and reinstalling the agent:
+```powershell
+tar -czf $env:TEMP\apogee.tgz --exclude=target --exclude=.git -C $HOME\Documents\Projects apogee
+scp $env:TEMP\apogee.tgz mike@raspberrypi:~
+ssh -t mike@raspberrypi "tar -xzf apogee.tgz && rm apogee.tgz && cd apogee && sudo bash server/install.sh"
+```
+(With the repository on GitHub, `git pull && sudo bash server/install.sh` on the device does the same.) Then
+rebuild the app with `cargo build --release` in `manager/src-tauri`.
+
+## Building and testing
+
+```bash
+cargo test                               # protocol, pairing, files, transfers, unpacking, store
+cargo build --release -p satellite-agent # the agent
+cargo build --release -p satellite-cli   # a command-line manager, for tests and scripts
+```
+`satellite-cli` covers the same ground as the app:
+- `pair ADDR CODE USER PASS`
+- `do ADDR USER PASS '{"op":"list_instances"}'` (any request; jobs are followed to the end)
+- `console` / `shell ADDR USER PASS SECONDS TEXT` (`SATELLITE_INSTANCE=id` picks the instance's console)
+- `upload ADDR USER PASS LOCAL REMOTE` / `download ADDR USER PASS REMOTE LOCAL`
+- `stats`
+- `discover`
+
+`manager/test/mock.js` is a stand-in backend (with a small in-memory file system) for looking at the UI in a plain
+browser: serve `manager/` with any static server and open a page that loads it before `app.js`.
+
+## Next
+
+- **Backups elsewhere:** to another device, a folder on the PC, or Google Drive, OneDrive or Dropbox.
+- **Rust (Ferrite) updates** from a new package, keeping saves.
+- **More games**, as game types next to Rust.
+- **Web version:** the same UI served on your local network by a small server, built on `shared/core`.
