@@ -267,10 +267,24 @@ pub(crate) fn have(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
+/// Kills a command's process group when dropped, unless it has ended (then set to None).
+struct KillGroup(Option<u32>);
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            crate::pty::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+}
+
 /// Runs `cmd` as `uid`/`gid` with HOME set, sending its output, line by line, to `on_line`.
 pub(crate) async fn run_streamed(mut cmd: tokio::process::Command, on_line: &mut (dyn FnMut(&str) + Send)) -> anyhow::Result<bool> {
     use tokio::io::AsyncReadExt;
-    let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn()?;
+    // in a process group of its own: if this is given up (a cancelled start, a timeout), all of it ends, also what
+    // the command started (steamcmd.sh runs SteamCMD as a child)
+    let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).process_group(0).kill_on_drop(true).spawn()?;
+    let mut group = KillGroup(child.id());
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     let err_task = tokio::spawn(async move {
@@ -301,6 +315,7 @@ pub(crate) async fn run_streamed(mut cmd: tokio::process::Command, on_line: &mut
         on_line(String::from_utf8_lossy(&line).trim());
     }
     let st = child.wait().await?;
+    group.0 = None;
     for l in String::from_utf8_lossy(&err_task.await.unwrap_or_default()).lines().filter(|l| !l.trim().is_empty()) {
         on_line(l.trim());
     }
@@ -314,19 +329,26 @@ pub(crate) fn steam_progress(line: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
-/// Downloads or updates the official Rust server with SteamCMD into `dir`, as `user`, then writes its start.sh
-/// and server.env. x86-64 only: the game has no ARM build (use the Ferrite package there).
-pub async fn install_rust_server(dir: PathBuf, user: String, emit: impl Fn(JobEvent) + Send + Sync) -> anyhow::Result<serde_json::Value> {
+/// The official Rust server is x86-64 only: the game has no ARM build (use the Ferrite package there).
+pub fn need_x86() -> anyhow::Result<()> {
     if std::env::consts::ARCH != "x86_64" {
         anyhow::bail!("the official Rust server only runs on x86-64; on this {} device use the Ferrite package", std::env::consts::ARCH);
     }
+    Ok(())
+}
+
+/// Downloads or updates the official Rust server with SteamCMD into `dir`, as `user`, from `branch` ("": the normal
+/// one), then writes its start.sh and server.env.
+pub async fn install_rust_server(dir: PathBuf, user: String, branch: String, emit: impl Fn(JobEvent) + Send + Sync) -> anyhow::Result<serde_json::Value> {
+    need_x86()?;
     let steam = crate::steam::prepare(&user, &emit).await?;
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
     // the game: about 10 GB the first time; later runs only fetch updates
     std::fs::create_dir_all(&dir)?;
     let _ = std::os::unix::fs::chown(&dir, Some(steam.uid), Some(steam.gid));
-    line(format!("Downloading the Rust server into {} (about 10 GB the first time)", dir.display()));
-    crate::steam::app_update(&steam, &dir, "", &emit).await?;
+    let from = if branch.is_empty() || branch == "public" { String::new() } else { format!(" ({branch} branch)") };
+    line(format!("Downloading the Rust server{from} into {} (about 10 GB the first time)", dir.display()));
+    crate::steam::app_update(&steam, &dir, &branch, &emit).await?;
     let has_start = prepare_native_rust(&dir, steam.uid, steam.gid)?;
     line(format!("Installed; start.sh and server.env written in {}", dir.display()));
     Ok(serde_json::json!({ "dir": dir, "has_start_sh": has_start, "maps": [] }))
@@ -428,6 +450,26 @@ pub fn reset(config_path: &Path, listen: &str, state: &State) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn giving_up_ends_the_whole_command() {
+        // like steamcmd.sh: a script whose child does the work
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"]);
+        let mut pid = 0i32;
+        let mut on_line = |l: &str| pid = l.parse().unwrap_or(0);
+        assert!(tokio::time::timeout(Duration::from_secs(1), run_streamed(cmd, &mut on_line)).await.is_err());
+        assert!(pid > 0);
+        // gone, or a zombie until init collects it
+        for _ in 0..50 {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if stat.is_empty() || stat.contains(") Z ") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the child is still running");
+    }
 
     #[test]
     fn reads_steam_progress() {

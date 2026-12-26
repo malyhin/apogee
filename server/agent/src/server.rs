@@ -10,7 +10,7 @@ use satellite_proto::{InstanceSpec, ServerState, ServerStatus};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 const CONSOLE_KEEP: usize = 256 * 1024;
 const CRASH_WINDOW_SECS: u64 = 600;
@@ -25,6 +25,8 @@ pub struct Server {
     inner: Mutex<Inner>,
     /// While set, the server can't start (its folder is being copied or sent): why.
     busy: Arc<Mutex<Option<String>>>,
+    /// Set while an update is looked for before a start; sending on it (or dropping it) cancels that start.
+    prep: Mutex<Option<oneshot::Sender<()>>>,
     console: Mutex<VecDeque<u8>>,
     /// Live console output.
     pub output: broadcast::Sender<Arc<Vec<u8>>>,
@@ -54,6 +56,7 @@ impl Server {
             state,
             inner: Mutex::new(Inner { pty: None, pid: None, size: (160, 48), stop_requested: false, crashes: VecDeque::new(), generation: 0 }),
             busy: Arc::new(Mutex::new(None)),
+            prep: Mutex::new(None),
             console: Mutex::new(VecDeque::new()),
             output,
             status_tx,
@@ -175,7 +178,59 @@ impl Server {
         }
     }
 
+    /// Starts it; with "update on start", once Steam was asked for an update (and it's installed). That part goes on
+    /// in the background: the state is Starting, without a pid.
     pub fn start(self: &Arc<Self>) -> anyhow::Result<()> {
+        let spec = self.spec();
+        if self.preparing() {
+            anyhow::bail!("{} is starting already", spec.name);
+        }
+        if !spec.update_on_start || spec.game != games::RUST {
+            return self.launch();
+        }
+        // what would keep it from starting is said now, not after a download
+        if self.pid().is_some() {
+            anyhow::bail!("{} is already running", spec.name);
+        }
+        crate::instances::reg().check_ports_free(&self.id, &spec.ports)?;
+        let hold = self.hold("being checked for updates")?;
+        let (tx, cancelled) = oneshot::channel();
+        *self.prep.lock().unwrap() = Some(tx);
+        self.set_state(ServerState::Starting, None, None);
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = crate::game::update_before_start(&me) => {}
+                _ = cancelled => {}
+            }
+            drop(hold);
+            // stop() takes it: then this start is off
+            if me.prep.lock().unwrap().take().is_none() {
+                me.note("not started: stopped while looking for an update");
+                me.set_state(ServerState::Stopped, None, Some("stopped before it started".into()));
+                return;
+            }
+            if let Err(e) = me.launch() {
+                me.note(&format!("couldn't start: {e}"));
+                me.set_state(ServerState::Stopped, None, Some(format!("couldn't start: {e}")));
+                crate::alerts::raise("not_back", Some(&me.id), &format!("{} didn't start: {e}", me.name()));
+            }
+        });
+        Ok(())
+    }
+
+    /// Whether it's being updated before a start.
+    pub fn preparing(&self) -> bool {
+        self.prep.lock().unwrap().is_some()
+    }
+
+    /// Gives up a start that's still looking for updates. Returns whether there was one.
+    fn cancel_start(&self) -> bool {
+        self.prep.lock().unwrap().take().map(|tx| tx.send(())).is_some()
+    }
+
+    /// Starts it as it is, without looking for updates.
+    pub fn launch(self: &Arc<Self>) -> anyhow::Result<()> {
         let spec = self.spec.lock().unwrap().clone();
         if spec.command.is_empty() {
             anyhow::bail!("{} has no command to start", spec.name);
@@ -305,7 +360,8 @@ impl Server {
                 me.note("restarting in 10 seconds (restart after crash is on)");
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 if me.status().state == ServerState::Crashed {
-                    if let Err(e) = me.start() {
+                    // back up quickly: updates wait for an ordinary start
+                    if let Err(e) = me.launch() {
                         me.note(&format!("restart failed: {e}"));
                     }
                 }
@@ -318,6 +374,9 @@ impl Server {
     /// Asks the server to stop (SIGTERM to its process group: Rust saves and quits), and kills it if it hasn't
     /// stopped within stop_timeout_secs.
     pub fn stop(self: &Arc<Self>) -> anyhow::Result<()> {
+        if self.cancel_start() {
+            return Ok(());
+        }
         let pid = {
             let mut i = self.inner.lock().unwrap();
             let Some(pid) = i.pid else { anyhow::bail!("{} isn't running", self.name()) };
@@ -340,6 +399,9 @@ impl Server {
     }
 
     pub fn kill(&self) -> anyhow::Result<()> {
+        if self.cancel_start() {
+            return Ok(());
+        }
         let mut i = self.inner.lock().unwrap();
         let Some(pid) = i.pid else { anyhow::bail!("{} isn't running", self.name()) };
         i.stop_requested = true;

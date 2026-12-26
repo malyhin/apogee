@@ -188,6 +188,7 @@ function renderInstSettings(fp) {
       <div class="toggles">
         <label class="switch"><input type="checkbox" class="i-auto" ${c.st[id]?.autostart ?? x.autostart ? 'checked' : ''}> Start when the device starts</label>
         <label class="switch"><input type="checkbox" class="i-crash" ${c.st[id]?.restart_on_crash ?? x.restart_on_crash ? 'checked' : ''}> Restart after a crash</label>
+        ${x.game === 'rust' && has(c, 'update_on_start') ? `<label class="switch" title="Asks Steam at each start, and installs what's new on its branch first"><input type="checkbox" class="i-upd" ${x.update_on_start ? 'checked' : ''}> Check for updates before starting</label>` : ''}
       </div>
     </div>
     <div class="card">
@@ -214,7 +215,7 @@ function renderInstSettings(fp) {
   // what the form holds, to tell whether anything changed since it was opened or saved
   const formNow = () => JSON.stringify([
     $('.i-name', el).value.trim(), $('.i-id', el).value.trim(), $('.i-desc', el).value.trim(), $('.i-cmd', el).value.trim(), $('.i-ready', el).value.trim(),
-    full ? $('.i-user', el).value : '', $('.i-auto', el).checked, $('.i-crash', el).checked, ports.get(), limits(),
+    full ? $('.i-user', el).value : '', $('.i-auto', el).checked, $('.i-crash', el).checked, !!$('.i-upd', el)?.checked, ports.get(), limits(),
   ]);
   const limits = limitsCardWire($('.limits-card', el), c, () => refresh());
   // the identity names the folder: a new one renames the folder (when it had the old name)
@@ -316,6 +317,7 @@ function renderInstSettings(fp) {
       run_as: full ? $('.i-user', el).value : x.run_as,
       autostart: $('.i-auto', el).checked,
       restart_on_crash: $('.i-crash', el).checked,
+      update_on_start: $('.i-upd', el)?.checked ?? !!x.update_on_start,
       ports: ports.get(),
       limits: limits(),
       id: curId,
@@ -384,6 +386,14 @@ async function deleteInstance(fp, id) {
   } catch (_) {}
 }
 
+/** Options for a branch picker: the normal game first, then staging, then the newest. Ones with a password can't be used. */
+function branchOptions(list, cur) {
+  const rank = (b) => (b.name === 'public' ? 0 : b.name === 'staging' ? 1 : 2);
+  const l = list.filter((b) => !b.password).sort((a, b) => rank(a) - rank(b) || (b.updated_unix || 0) - (a.updated_unix || 0));
+  if (!l.some((b) => b.name === cur)) l.push({ name: cur });
+  return l.map((b) => `<option value="${esc(b.name)}" ${b.name === cur ? 'selected' : ''}>${esc(b.name)}${b.name === 'public' ? ' · the normal game' : b.description ? ` · ${esc(b.description)}` : ''}${b.updated_unix ? ` · ${new Date(b.updated_unix * 1000).toLocaleDateString()}` : ''}</option>`).join('');
+}
+
 /* ---------------- a new instance ---------------- */
 async function newInstanceDialog(fp, prefill = null) {
   const c = S.conn[fp];
@@ -408,6 +418,10 @@ async function newInstanceDialog(fp, prefill = null) {
   m.el.classList.add('wide');
   let ports = null;
   const body = $('.ni-body', m.el);
+  // an install from Steam can come from any of the game's branches
+  const picksBranch = () => GAMES[f.game].install === 'steam' && f.source === 'install' && has(c, 'install_branch');
+  f.branches = f.branches || c.rustBranches || null;
+  f.branchesBusy = false;
   const idNote = () => {
     const problem = identityProblem(c, f.identity);
     const el = $('.n-id-note', body);
@@ -428,6 +442,9 @@ async function newInstanceDialog(fp, prefill = null) {
           <button class="option ${f.source === 'existing' ? 'on' : ''}" data-src="existing"><b>Already on the device</b><span>A folder with ${g.install === 'package' ? 'start.sh' : 'RustDedicated or start.sh'} in it.</span></button>
         </div>` : ''}
       ${g.install === 'package' && f.source === 'install' ? `<div class="row" style="margin-top:12px"><button class="btn small" data-pkg>Choose the package…</button><span class="mono small">${f.pkg ? `${esc(f.pkg.name)} · ${fmtBytes(f.pkg.size)}` : '<span class="muted">ferrite-arm64.tar.gz</span>'}</span></div>` : ''}
+      ${picksBranch() ? `<label class="field">Branch</label>
+        <div class="row" style="flex-wrap:nowrap"><select class="n-branch">${branchOptions(f.branches || [{ name: 'public' }], f.branch || 'public')}</select><button class="btn" data-branches ${f.branchesBusy ? 'disabled' : ''}>${f.branchesBusy ? 'Asking Steam…' : f.branches ? 'Refresh' : 'Show all branches'}</button></div>
+        <div class="muted small n-branch-note ${f.branchesErr ? 'bad' : ''}" style="margin-top:6px">${esc(f.branchesErr || (f.branches ? 'Players need the same branch of the game to join.' : 'The device asks Steam which there are (staging and others); the first time, it gets SteamCMD for that.'))}</div>` : ''}
       <div class="form2">
         <div><label class="field">Identity</label><input type="text" class="n-id mono" maxlength="40" value="${esc(f.identity)}" spellcheck="false" autocapitalize="off"></div>
         <div><label class="field">Runs as</label>${full ? `<select class="n-user">${users.map((u) => `<option ${u.name === f.runAs ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : `<input type="text" value="${esc(c.agentUser || '')}" disabled>`}</div>
@@ -439,7 +456,7 @@ async function newInstanceDialog(fp, prefill = null) {
       ${!g.install ? `<div class="form2"><div><label class="field">Command, from that folder</label><input type="text" class="n-cmd mono" value="${esc(f.cmd || '')}" placeholder="./run.sh" spellcheck="false"></div><div><label class="field">A line it prints once it's ready (optional)</label><input type="text" class="n-ready" value="${esc(f.ready || '')}" placeholder="Server started"></div></div>
         <p class="muted small" style="margin:4px 0 0">A folder that isn't there yet is made empty: put the server into it with Files.</p>` : ''}
       <label class="field">Ports</label><div class="n-ports"></div>
-      <div class="toggles"><label class="switch"><input type="checkbox" class="n-auto" ${f.autostart ? 'checked' : ''}> Start when the device starts</label><label class="switch"><input type="checkbox" class="n-crash" ${f.crash !== false ? 'checked' : ''}> Restart after a crash</label></div>`;
+      <div class="toggles"><label class="switch"><input type="checkbox" class="n-auto" ${f.autostart ? 'checked' : ''}> Start when the device starts</label><label class="switch"><input type="checkbox" class="n-crash" ${f.crash !== false ? 'checked' : ''}> Restart after a crash</label>${f.game === 'rust' && has(c, 'update_on_start') ? `<label class="switch"><input type="checkbox" class="n-upd" ${f.updateOnStart ? 'checked' : ''}> Check for updates before starting</label>` : ''}</div>`;
     const old = ports?.get();
     ports = portsEditor($('.n-ports', body), { ports: old && f.portsGame === f.game ? old : f.ports && f.portsGame === f.game ? f.ports : g.ports, fixed: g.fixedPorts, others: c.list || [], suggest: () => req(fp, { op: 'suggest_ports', game: f.game }) });
     f.portsGame = f.game;
@@ -476,6 +493,10 @@ async function newInstanceDialog(fp, prefill = null) {
       render();
     };
     const u = $('.n-user', body);
+    const br = $('.n-branch', body);
+    if (br) br.onchange = () => (f.branch = br.value);
+    const brs = $('[data-branches]', body);
+    if (brs) brs.onclick = () => loadBranches();
     if (u) u.onchange = () => { f.runAs = u.value; if (!f.locTouched) { f.loc = defaultLocation(c, home()); const l = $('.n-loc', body); if (l) l.value = f.loc; } idNote(); };
     $$('[data-src]', body).forEach((b) => (b.onclick = () => { keep(); f.source = b.dataset.src; render(); }));
     const pick = $('[data-pkg]', body);
@@ -485,7 +506,32 @@ async function newInstanceDialog(fp, prefill = null) {
     };
     idNote();
   };
+  // the branches Steam offers, asked once per device while the app runs
+  const loadBranches = async () => {
+    if (f.branchesBusy) return;
+    if (full && !f.runAs) { f.branchesErr = 'Choose the user it runs as first.'; keep(); return render(); }
+    f.branchesBusy = true;
+    f.branchesErr = null;
+    keep();
+    render();
+    try {
+      const { job } = await req(fp, { op: 'rust_branches', user: full ? f.runAs : c.agentUser || '' }, true);
+      const r = await new Promise((resolve, reject) => {
+        c.jobs[job] = (e) => {
+          const note = $('.n-branch-note', body);
+          if (e.line && !e.done && note) note.textContent = e.line;
+          if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
+        };
+      });
+      f.branches = c.rustBranches = r.branches;
+    } catch (e) { f.branchesErr = `Couldn't list the branches: ${e}`; }
+    f.branchesBusy = false;
+    if (!document.body.contains(body)) return;
+    keep();
+    render();
+  };
   const keep = () => {
+    f.updateOnStart = $('.n-upd', body)?.checked ?? f.updateOnStart;
     f.cmd = $('.n-cmd', body)?.value.trim() ?? f.cmd;
     f.ready = $('.n-ready', body)?.value.trim() ?? f.ready;
     f.autostart = $('.n-auto', body)?.checked ?? f.autostart;
@@ -512,6 +558,7 @@ async function newInstanceDialog(fp, prefill = null) {
     const spec = {
       id: f.identity, name, game: f.game, dir, command: g.install ? [g.command] : splitCommand(f.cmd), run_as: runAs,
       autostart: !!f.autostart, restart_on_crash: f.crash !== false, ready_line: (g.install ? g.ready : f.ready) || null, ports: ports.get(), description: null,
+      branch: picksBranch() && f.branch !== 'public' ? f.branch || '' : '', update_on_start: f.game === 'rust' && !!f.updateOnStart,
     };
     if (g.install && f.source === 'install') {
       // downloading or unpacking takes a while: it goes on in the background, with its own progress
@@ -599,8 +646,9 @@ async function runInstall(t) {
       const r = await follow(job);
       if (!r.has_start_sh) throw `It unpacked into ${plan.dir}, but there's no start.sh in it: is it the ferrite-arm64 package from build.sh?`;
     } else {
-      step('Downloading Rust from Steam on the device');
-      const { job } = await req(fp, { op: 'install_rust_server', dir: plan.dir, user: plan.runAs }, true);
+      const branch = plan.spec.branch || '';
+      step(`Downloading Rust${branch ? ` (${branch})` : ''} from Steam on the device`);
+      const { job } = await req(fp, { op: 'install_rust_server', dir: plan.dir, user: plan.runAs, branch }, true);
       await follow(job);
     }
     step('Adding the instance');

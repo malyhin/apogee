@@ -184,7 +184,8 @@ The CSS tab (or `"css"` in the file) can change anything. It's applied after the
 the theme. Useful hooks:
 
 - **Variables**, as in `:root { --accent: #3ddc97; }`: `--bg`, `--sidebar`, `--panel`, `--panel-2`, `--border`,
-  `--border-strong`, `--text`, `--muted`, `--faint`, `--accent`, `--accent-hover`, `--accent-soft`, `--ok`,
+  `--border-strong`, `--text`, `--muted`, `--faint`, `--accent`, `--accent-hover`, `--accent-soft`,
+  `--on-accent` (text on the accent), `--ok`,
   `--warn`, `--bad`, `--sans`, `--serif`, `--mono`, `--term-bg`, `--term-fg`, `--shadow`, `--shadow-float`.
 - **Places:** `#sidebar`, `#main`, `.topbar`, `.tabs`, `.tab.active`, `.card`, `.btn`, `.btn.primary`,
   `.btn.danger`, `.modal`, `#toast`, `.save-bar` (the bar that appears with unsaved changes), `.dev-item`,

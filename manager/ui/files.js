@@ -686,7 +686,7 @@ function defineMonacoThemes() {
 }
 
 function editorOptions() {
-  return { fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: S.settings.editorFontSize, wordWrap: S.settings.editorWordWrap ? 'on' : 'off', minimap: { enabled: S.settings.editorMinimap }, automaticLayout: true, scrollBeyondLastLine: false, renderWhitespace: 'selection', tabSize: 4, insertSpaces: true, detectIndentation: true, smoothScrolling: true, theme: 'satellite' };
+  return { fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: S.settings.editorFontSize, wordWrap: S.settings.editorWordWrap ? 'on' : 'off', minimap: { enabled: S.settings.editorMinimap }, automaticLayout: true, scrollBeyondLastLine: false, renderWhitespace: 'selection', tabSize: 4, insertSpaces: true, detectIndentation: true, smoothScrolling: true, theme: 'apogee' };
 }
 function applyEditorSettings() {
   for (const c of Object.values(S.conn)) c.editor?.updateOptions(editorOptions());

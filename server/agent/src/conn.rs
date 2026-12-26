@@ -810,6 +810,17 @@ impl Conn {
                 let s = self.server(&instance)?;
                 crate::game::check(&s).await?
             }
+            Op::RustBranches { user } => {
+                self.require_setup()?;
+                self.steam_user(&user)?;
+                self.spawn_task(move |emit| async move {
+                    let emit = &*emit;
+                    crate::setup::need_x86()?;
+                    let steam = crate::steam::prepare(&user, &emit).await?;
+                    emit(JobEvent { line: Some("Asking Steam for its branches".into()), ..Default::default() });
+                    Ok(serde_json::json!({ "branches": crate::steam::branches(&steam).await? }))
+                })
+            }
             Op::GameUpdate { instance, backup_first } => {
                 let s = self.server(&instance)?;
                 self.state().audit(&who, &format!("game update of {}", s.id));
@@ -1067,11 +1078,9 @@ impl Conn {
                 });
                 serde_json::json!({ "job": id })
             }
-            Op::InstallRustServer { dir, user } => {
-                // server-only mode: for the agent's own user (the one every instance runs as there)
-                if self.agent.cfg.mode == Some(Mode::Server) && nix::unistd::User::from_name(&user)?.map(|u| u.uid) != Some(nix::unistd::geteuid()) {
-                    anyhow::bail!("in server-only mode, servers are installed for the server's own user");
-                }
+            Op::InstallRustServer { dir, user, branch } => {
+                self.steam_user(&user)?;
+                crate::steam::check_branch(&branch)?;
                 let dir = self.files().resolve_new_tree(&dir)?;
                 let id = self.next_job;
                 self.next_job += 1;
@@ -1083,7 +1092,7 @@ impl Conn {
                         e.id = id;
                         let _ = t2.try_send(Frame::Msg(Msg::Event { ev: Event::Job(e) }));
                     };
-                    let r = crate::setup::install_rust_server(dir, user, emit).await;
+                    let r = crate::setup::install_rust_server(dir, user, branch, emit).await;
                     let ev = match r {
                         Ok(v) => JobEvent { id, done: true, ok: true, result: Some(v), ..Default::default() },
                         Err(e) => JobEvent { id, done: true, ok: false, line: Some(e.to_string()), ..Default::default() },
@@ -1123,6 +1132,14 @@ impl Conn {
     }
 
     /// Instances can be made once setup is finished (setup itself makes the first one).
+    /// Server-only mode: SteamCMD only for the agent's own user (the one every instance runs as there).
+    fn steam_user(&self, user: &str) -> anyhow::Result<()> {
+        if self.agent.cfg.mode == Some(Mode::Server) && nix::unistd::User::from_name(user)?.map(|u| u.uid) != Some(nix::unistd::geteuid()) {
+            anyhow::bail!("in server-only mode, servers are installed for the server's own user");
+        }
+        Ok(())
+    }
+
     fn require_setup(&self) -> anyhow::Result<()> {
         if self.agent.cfg.mode.is_none() {
             anyhow::bail!("finish setup first");
@@ -1229,7 +1246,7 @@ fn shell_command(agent: &Agent) -> anyhow::Result<(tokio::process::Command, Opti
 
 /// Stops every running server and waits for them (device shutdown, power actions).
 pub async fn stop_all() {
-    let running: Vec<_> = crate::instances::reg().all().into_iter().filter(|s| s.pid().is_some()).collect();
+    let running: Vec<_> = crate::instances::reg().all().into_iter().filter(|s| s.pid().is_some() || s.preparing()).collect();
     for s in &running {
         let _ = s.stop();
     }

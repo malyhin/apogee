@@ -9,7 +9,8 @@ are sent as `{"op": "...", ...}` requests over the existing connection (the CLI 
 0–1) and ends with `done: true`, `ok`, and `result` or the error in `line`, like file copies today.
 
 **Feature check.** `info.features` lists what the device can do: `limits`, `history`, `identity`,
-`agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`. A
+`agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`,
+`install_branch`, `update_on_start`. A
 manager offers only what's listed, so a newer manager works with an older agent (and says "update the agent").
 
 ## Agent updates
@@ -50,8 +51,15 @@ isn't updated from Steam.
 | Op | Answer |
 |---|---|
 | `game_update_check {instance}` | `{installed_build, installed_branch, branch, latest_build, update_available, branches: [{name, build, updated_unix, description?, password?}]}`. `branches` is what the branch picker offers (skip `password: true` ones). Takes a few seconds (SteamCMD asks Steam). |
+| `rust_branches {user}` *job* | Before there's an instance: result `{branches}`, as above. SteamCMD runs as `user` (downloaded for them the first time). |
+| `install_rust_server {dir, user, branch?}` *job* | Downloads the server into `dir` from `branch` (none: the normal one) and writes start.sh and server.env. Then `create_instance` with the same `branch`. |
 | `game_update {instance, backup_first?}` *job* | Stops it if running (saving), backs up if asked, updates (and switches branch if `branch` changed), starts it again if it was running and waits until it's ready. Result `{from, to}` builds. |
 | `wipe {instance, blueprints?, seed?, backup_first?}` *job* | Rust and Ferrite. Removes the map, its saves, entities and player positions; with `blueprints`, blueprints too. Player identities, Rust+ pairings and cfg/ stay. `seed`: "keep" (default), "random" or a number (written to server.env). Stops and starts it like an update. Result `{removed: [files], seed}`. |
+
+With `update_on_start` (a field of the instance), every start (from a manager, a schedule, or with the device; not
+the restart after a crash) asks Steam first and installs a new build of its branch. Meanwhile the state is
+`starting` without a `pid`; `server_stop` cancels it. If Steam can't be reached or the update fails, the server
+starts with what's installed, and a failed update raises a `task_failed` alert.
 
 A server that doesn't come back after an update, wipe or scheduled restart (not ready within 15 minutes)
 raises a `not_back` alert.

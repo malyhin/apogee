@@ -1029,12 +1029,12 @@ function renderInstOverview(fp) {
   ov.innerHTML = `<div class="card">
       ${x.description ? `<p class="muted" style="margin:0 0 12px">${esc(x.description)}</p>` : ''}
       <div class="server-card">
-        <div class="server-state"><span class="dot ${state}"></span>${stateLabel[state]}</div>
+        <div class="server-state"><span class="dot ${state}"></span>${state === 'starting' && st && !st.pid ? 'Checking for updates…' : stateLabel[state]}</div>
         <div class="muted small">${st ? (up || state === 'stopping' ? `for ${ago(st.since_unix)}${st.pid ? ` · pid ${st.pid}` : ''}` : st.last_exit ? `last: ${esc(st.last_exit)}, ${ago(st.since_unix)} ago` : '') : ''}</div>
         <span class="spacer"></span>
         <div class="row">
           ${!up && state !== 'stopping' ? `<button class="btn primary" data-op="server_start">Start</button>` : ''}
-          ${up ? `<button class="btn" data-op="server_stop">Stop</button><button class="btn" data-op="server_restart">Restart</button>` : ''}
+          ${up ? `<button class="btn" data-op="server_stop">Stop</button>${st?.pid ? '<button class="btn" data-op="server_restart">Restart</button>' : ''}` : ''}
           ${up || state === 'stopping' ? `<button class="btn danger" data-op="server_kill" title="Stops it at once, without saving">Kill</button>` : ''}
         </div>
       </div>

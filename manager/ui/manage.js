@@ -283,7 +283,7 @@ function renderMaint(fp) {
       <label class="field">Branch</label>
       <div class="row" style="flex-wrap:nowrap"><select class="m-branch">${(brOpts.length ? brOpts : [{ name: cur }]).map((br) => `<option value="${esc(br.name)}" ${br.name === cur ? 'selected' : ''}>${esc(br.name)}${br.description ? ` · ${esc(br.description)}` : ''}${br.updated_unix ? ` · ${new Date(br.updated_unix * 1000).toLocaleDateString()}` : ''}</option>`).join('')}</select></div>
       <label class="switch" style="margin-top:12px"><input type="checkbox" class="m-bk" ${m.backupFirst !== false ? 'checked' : ''}> Back up the saves first</label>
-      <div class="row" style="margin-top:12px"><button class="btn" data-act="check" ${m.checking || b ? 'disabled' : ''}>${m.checking ? 'Checking…' : 'Check for updates'}</button><button class="btn ${u?.update_available ? 'primary' : ''}" data-act="update" ${b ? 'disabled' : ''}>Update now</button></div>
+      <div class="row" style="margin-top:12px"><button class="btn primary go" data-act="update" ${b ? 'disabled' : ''}>Update now</button><button class="btn" data-act="check" ${m.checking || b ? 'disabled' : ''}>${m.checking ? 'Checking…' : 'Check for updates'}</button></div>
       <p class="muted small" style="margin:8px 0 0">${instUp(c, id) ? 'It saves and stops, updates, then starts again.' : 'It updates; start it when you want.'}</p>`
       : '<p class="muted small" style="margin:0">Rust (Ferrite) updates come as a new package from build.sh on your PC: install it as a new instance, then copy the saves across (Backups → restore, or Files).</p>'}
   </div>` : '';
@@ -768,18 +768,11 @@ function renderPlayers(fp, fresh = false) {
       <div class="card"><div class="row"><h3 style="margin:0;flex:1">Online</h3><span class="muted small pl-at"></span><button class="ghost small" data-act="refresh">Refresh</button></div><div class="pl-list" style="margin-top:8px"></div></div>
       <div class="card"><div class="row"><h3 style="margin:0;flex:1">Bans</h3><button class="ghost small" data-act="ban-id">Ban a Steam ID…</button></div><div class="pl-bans" style="margin-top:8px"></div></div>
     </div>
-    <div class="card chat-card"><h3>Chat</h3><div class="chat-log"></div><div class="row" style="flex-wrap:nowrap;margin-top:8px"><input type="text" class="pl-say" maxlength="400" placeholder="Message to everyone"><button class="btn" data-act="say">Send</button></div></div>
+    <div class="card chat-card"><h3>Chat</h3><div class="chat-log"></div></div>
   </div>`;
   const on = (a, f) => ($(`[data-act=${a}]`, el).onclick = f);
   on('refresh', () => loadPlayers(fp));
   on('ban-id', () => playerDialog(fp, id, { steam_id: '', name: '' }, 'ban'));
-  const say = async () => {
-    const i = $('.pl-say', el);
-    const msg = i.value.trim();
-    if (!msg) return;
-    try { await req(fp, { op: 'say', instance: id, message: msg }); i.value = ''; } catch (_) {}
-  };
-  on('say', say); onEnter($('.pl-say', el), say);
   renderPlayersList(fp);
   const log = $('.chat-log', el);
   const have = c.chat?.[id];

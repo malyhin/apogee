@@ -70,7 +70,7 @@ impl Agent {
 }
 
 /// What this agent can do (AgentInfo.features): a manager offers only these.
-const FEATURES: [&str; 12] = ["limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics"];
+const FEATURES: [&str; 14] = ["limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start"];
 
 fn os_name() -> String {
     std::fs::read_to_string("/etc/os-release")
@@ -274,7 +274,7 @@ fn run(cfg: Config, config_path: PathBuf, state: Arc<State>) -> anyhow::Result<(
         }
 
         // The device is shutting down or the service is stopping: save and stop the game servers first.
-        if reg.all().iter().any(|s| s.pid().is_some()) {
+        if reg.all().iter().any(|s| s.pid().is_some() || s.preparing()) {
             println!("stopping the servers before exiting");
             conn::stop_all().await;
         }

@@ -248,8 +248,8 @@ Each device keeps, for as long as its Settings say (**History on this device**: 
   instance was off.
 - **Console logs:** everything each instance's console shows, one file a day (at most 256 MB a day). In an
   instance's Console tab, **Logs** lists the days: read one (the end first, **Load earlier** for more), search
-  every day at once, or save a day to the PC as a text file. Colour codes are taken out, and a status line that
-  redraws itself shows as it last looked.
+  every day at once, or save a day to the PC as a text file. Colour codes are taken out, a line that redraws
+  itself shows as it last looked, and the status Rust keeps redrawing (fps, entities, bandwidth) is left out.
 
 Lowering either setting, or turning it off, deletes what's older at once (it asks first); otherwise older days go
 every hour. Deleting an instance deletes its logs. Days are the device's own (its time zone).
@@ -269,7 +269,10 @@ says to reinstall the agent once.
   "full" the whole folder. Restoring takes a "before-restore" backup first. The newest 10 automatic backups are
   kept per instance (changeable; manual ones are never deleted automatically).
 - **Game updates** for Rust (x86-64) through SteamCMD, on a branch of your choice per instance (public,
-  staging, aux…), with an "is there an update?" check that lists every branch and its latest build.
+  staging, aux…), with an "is there an update?" check that lists every branch and its latest build. **New instance** can install from
+  any branch too (**Show all branches** asks Steam for the list). With **Check for updates before starting** (in
+  New instance and the instance's Settings), each start asks Steam first and installs what's new; Stop cancels
+  it, and without an answer from Steam the installed build starts. Restarts after a crash don't check.
 - **Wipes:** the map (and its entities and player positions), optionally blueprints, optionally a new seed.
   Player identities, Rust+ pairings and the server's cfg/ stay.
 - **Schedules** run by the device: restart, start, stop, backup, update (optionally only when there's a new
@@ -284,8 +287,8 @@ says to reinstall the agent once.
   was closed.
 - **Reachability:** asks Steam whether it lists the server at the device's public address, and if not, which
   ports to forward to which address.
-- **Players** over RCON: who's online, kick, ban and unban, owners and moderators, messages to everyone, any
-  command, and the chat as it happens.
+- **Players** over RCON: who's online, kick, ban and unban, owners and moderators, any command, and the
+  chat as it happens (to read).
 - **Diagnostics:** one file for a bug report, secrets left out.
 
 ## Agent updates

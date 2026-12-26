@@ -13,7 +13,7 @@ const READY_TIMEOUT_SECS: u64 = 15 * 60;
 
 /// Stops it (saving) if it runs, and waits. Returns whether it was running.
 pub async fn stop_for(s: &Arc<Server>, why: &str) -> anyhow::Result<bool> {
-    if s.pid().is_none() {
+    if s.pid().is_none() && !s.preparing() {
         return Ok(false);
     }
     s.note(&format!("stopping for {why}"));
@@ -27,8 +27,21 @@ pub async fn stop_for(s: &Arc<Server>, why: &str) -> anyhow::Result<bool> {
 
 /// Starts it and waits until it's ready; if it isn't, raises a "not back" alert.
 pub async fn start_back(s: &Arc<Server>, after: &str) -> anyhow::Result<()> {
+    back(s, after, true).await
+}
+
+/// `check_first`: with the instance's "update on start" (not wanted right after an update).
+async fn back(s: &Arc<Server>, after: &str, check_first: bool) -> anyhow::Result<()> {
     let r = async {
-        s.start()?;
+        if check_first {
+            s.start()?;
+            // a download takes as long as it takes: the time to get ready counts from the launch
+            while s.preparing() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        } else {
+            s.launch()?;
+        }
         let mut rx = s.status_tx.subscribe();
         let ok = tokio::time::timeout(Duration::from_secs(READY_TIMEOUT_SECS), async {
             loop {
@@ -89,6 +102,52 @@ pub async fn check(s: &Arc<Server>) -> anyhow::Result<serde_json::Value> {
     }))
 }
 
+/// Downloads the newest build of the instance's branch into its folder. The server must be stopped and held.
+async fn fetch(s: &Arc<Server>, emit: &(dyn Fn(JobEvent) + Send + Sync)) -> anyhow::Result<serde_json::Value> {
+    let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
+    let spec = s.spec();
+    let user = if spec.run_as.is_empty() { nix::unistd::User::from_uid(nix::unistd::geteuid())?.map(|u| u.name).unwrap_or_default() } else { spec.run_as.clone() };
+    let steam = crate::steam::prepare(&user, &emit).await?;
+    let before = crate::steam::installed(&s.dir()).map(|x| x.0);
+    line(format!("Updating {} from Steam ({} branch)", s.name(), if spec.branch.is_empty() { "public" } else { &spec.branch }));
+    crate::steam::app_update(&steam, &s.dir(), &spec.branch, &emit).await?;
+    let after = crate::steam::installed(&s.dir()).map(|x| x.0);
+    line(if before == after { "Already up to date".into() } else { format!("Updated: build {} → {}", before.as_deref().unwrap_or("?"), after.as_deref().unwrap_or("?")) });
+    Ok(serde_json::json!({ "from": before, "to": after }))
+}
+
+/// "Update on start": asks Steam and installs what's new, telling the console. Problems don't keep the server from
+/// starting: it starts with the build it has.
+pub async fn update_before_start(s: &Arc<Server>) {
+    s.note("checking Steam for an update before starting");
+    let c = match tokio::time::timeout(Duration::from_secs(180), check(s)).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return s.note(&format!("couldn't check for updates ({e}): starting the installed build")),
+        Err(_) => return s.note("Steam took too long to answer: starting the installed build"),
+    };
+    if c["update_available"].as_bool() != Some(true) {
+        return s.note(&format!("up to date (build {})", c["installed_build"].as_str().unwrap_or("?")));
+    }
+    // the download's progress, a line every 10 %
+    let told = std::sync::atomic::AtomicU32::new(0);
+    let emit = |e: JobEvent| {
+        if let Some(p) = e.progress {
+            let tenth = (p * 10.0) as u32;
+            if told.swap(tenth, std::sync::atomic::Ordering::Relaxed) != tenth {
+                s.note(&format!("update: {}%", tenth * 10));
+            }
+        }
+    };
+    s.note(&format!("installing build {} of the {} branch", c["latest_build"].as_str().unwrap_or("?"), c["branch"].as_str().unwrap_or("?")));
+    match fetch(s, &emit).await {
+        Ok(r) => s.note(&format!("updated: build {} → {}", r["from"].as_str().unwrap_or("?"), r["to"].as_str().unwrap_or("?"))),
+        Err(e) => {
+            s.note(&format!("the update failed ({e}): starting anyway"));
+            crate::alerts::raise("task_failed", Some(&s.id), &format!("Updating {} before its start failed: {e}. It was started anyway.", s.name()));
+        }
+    }
+}
+
 /// Updates the game on the instance's branch. `backup_first`: a "before-update" backup of its saves.
 pub async fn update(s: &Arc<Server>, backup_first: bool, emit: &(dyn Fn(JobEvent) + Send + Sync)) -> anyhow::Result<serde_json::Value> {
     need_native_rust(s)?;
@@ -99,20 +158,12 @@ pub async fn update(s: &Arc<Server>, backup_first: bool, emit: &(dyn Fn(JobEvent
             crate::backups::create(s, "saves", "before-update", "", emit).await?;
         }
         let _hold = s.hold("being updated")?;
-        let spec = s.spec();
-        let user = if spec.run_as.is_empty() { nix::unistd::User::from_uid(nix::unistd::geteuid())?.map(|u| u.name).unwrap_or_default() } else { spec.run_as.clone() };
-        let steam = crate::steam::prepare(&user, &emit).await?;
-        let before = crate::steam::installed(&s.dir()).map(|x| x.0);
-        line(format!("Updating {} from Steam ({} branch)", s.name(), if spec.branch.is_empty() { "public" } else { &spec.branch }));
-        crate::steam::app_update(&steam, &s.dir(), &spec.branch, &emit).await?;
-        let after = crate::steam::installed(&s.dir()).map(|x| x.0);
-        line(if before == after { "Already up to date".into() } else { format!("Updated: build {} → {}", before.as_deref().unwrap_or("?"), after.as_deref().unwrap_or("?")) });
-        Ok::<_, anyhow::Error>(serde_json::json!({ "from": before, "to": after }))
+        fetch(s, emit).await
     }
     .await;
     if was {
         line("Starting it again".into());
-        start_back(s, "the update").await?;
+        back(s, "the update", false).await?;
     }
     r
 }

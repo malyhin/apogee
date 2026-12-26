@@ -94,7 +94,7 @@ function themeCss(t) {
   if (!t) return '';
   const out = [];
   const vars = VARS.filter(([k]) => t.vars?.[k]).map(([k, v]) => `${v}: ${t.vars[k]};`);
-  if (t.vars?.accent) vars.push(`--accent-hover: color-mix(in srgb, ${t.vars.accent} 85%, ${t.base === 'light' ? '#000' : '#fff'}); --accent-soft: color-mix(in srgb, ${t.vars.accent} 18%, transparent);`);
+  if (t.vars?.accent) vars.push(`--accent-hover: color-mix(in srgb, ${t.vars.accent} 85%, ${t.base === 'light' ? '#000' : '#fff'}); --accent-soft: color-mix(in srgb, ${t.vars.accent} 18%, transparent); --on-accent: #fff;`);
   if (t.vars?.border) vars.push(`--border-strong: color-mix(in srgb, ${t.vars.border} 80%, var(--text));`);
   if (t.vars?.text) vars.push(`--chart: ${t.vars.text}; --hover: color-mix(in srgb, ${t.vars.text} 7%, transparent);`);
   if (t.vars?.panel2) vars.push(`--track: ${t.vars.panel2};`);
@@ -296,8 +296,8 @@ function renderPartEditor(box, part) {
     $$('.seg button', seg).forEach((b) => (b.onclick = () => {
       const k = b.dataset.k;
       if (k === 'none') s.fill = null;
-      else if (k === 'color') s.fill = { type: 'color', color: s.fill?.color || s.fill?.stops?.[0]?.color || t.vars.accent || '#c96442' };
-      else if (k === 'gradient') s.fill = { type: 'gradient', kind: 'linear', angle: 135, stops: [{ color: s.fill?.color || t.vars.accent || '#c96442', at: 0 }, { color: t.vars.panel || '#2b2b29', at: 100 }] };
+      else if (k === 'color') s.fill = { type: 'color', color: s.fill?.color || s.fill?.stops?.[0]?.color || t.vars.accent || '#888888' };
+      else if (k === 'gradient') s.fill = { type: 'gradient', kind: 'linear', angle: 135, stops: [{ color: s.fill?.color || t.vars.accent || '#888888', at: 0 }, { color: t.vars.panel || '#212121', at: 100 }] };
       else s.fill = { type: 'image', src: s.fill?.src || null, fit: 'cover', zoom: 150, x: 50, y: 50, tint: '#000000', tintAlpha: 0.25 };
       changed();
       renderThemePanel();

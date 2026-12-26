@@ -132,8 +132,12 @@ fn vdf_value(t: &str, key: &str) -> Option<String> {
 pub async fn branches(s: &Steam) -> anyhow::Result<Vec<serde_json::Value>> {
     let mut cmd = command(s);
     cmd.args(["+login", "anonymous", "+app_info_update", "1", "+app_info_print", RUST_APP_ID, "+quit"]);
-    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output()).await.map_err(|_| anyhow::anyhow!("SteamCMD took too long"))??;
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut text = String::new();
+    let mut on_line = |l: &str| {
+        text.push_str(l);
+        text.push('\n');
+    };
+    tokio::time::timeout(Duration::from_secs(120), run_streamed(cmd, &mut on_line)).await.map_err(|_| anyhow::anyhow!("SteamCMD took too long"))??;
     let list = parse_branches(&text);
     if list.is_empty() {
         anyhow::bail!("Steam didn't list the game's branches (is the device online?)");

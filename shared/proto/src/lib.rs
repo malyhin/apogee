@@ -207,6 +207,9 @@ pub enum Op {
     // ---- the game: updates (Rust, x86-64, through SteamCMD) and wipes ----
     /// The installed build and branch, and every branch Steam offers with its latest build.
     GameUpdateCheck { instance: String },
+    /// Every branch Steam offers for Rust, before there's an instance to ask about: SteamCMD runs as `user`
+    /// (downloaded for them the first time). A job.
+    RustBranches { user: String },
     /// Updates (stopping it first if it runs, starting it again after). A job.
     GameUpdate { instance: String, #[serde(default)] backup_first: bool },
     /// A wipe (stopping it first if it runs): the map, and with `blueprints` the blueprints too. `seed`: "keep",
@@ -303,7 +306,8 @@ pub enum Op {
     InstallPackage { archive: String, dest_parent: String, user: String, delete_archive: bool, #[serde(default)] name: Option<String> },
     /// x86-64 only: download (or update) the official Rust dedicated server with SteamCMD into `dir`, owned by
     /// `user`, and write a start.sh and server.env for it. Returns a job id; progress arrives as Job events.
-    InstallRustServer { dir: String, user: String },
+    /// `branch`: "" or "public" for the normal game, or another of RustBranches.
+    InstallRustServer { dir: String, user: String, #[serde(default)] branch: String },
     /// Finish setup: writes the agent's settings and restarts it in the chosen mode.
     SetupApply { setup: Setup },
 }
@@ -349,6 +353,9 @@ pub struct InstanceSpec {
     /// The game's update branch on Steam ("" or "public": the normal one; "staging", "aux01", …). Rust (x86-64).
     #[serde(default)]
     pub branch: String,
+    /// Ask Steam for an update on that branch each time it's started, and install it first. Rust (x86-64).
+    #[serde(default)]
+    pub update_on_start: bool,
     /// Backups kept for it (the oldest automatic ones go first; 0: all kept).
     #[serde(default = "default_keep_backups")]
     pub keep_backups: u32,

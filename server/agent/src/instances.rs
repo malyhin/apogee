@@ -178,6 +178,10 @@ impl Registry {
             spec.run_as = nix::unistd::User::from_uid(nix::unistd::geteuid()).ok().flatten().map(|u| u.name).unwrap_or_default();
         }
         Self::check(&spec)?;
+        if spec.game == games::RUST && spec.branch.is_empty() {
+            // a server that's there already stays on the branch it was installed from
+            spec.branch = crate::steam::installed(Path::new(&spec.dir)).map(|x| x.1).filter(|b| b != "public").unwrap_or_default();
+        }
         let mut l = self.list.write().unwrap();
         if let Some(o) = l.iter().find(|s| Path::new(&s.spec().dir) == Path::new(&spec.dir)) {
             anyhow::bail!("{} is already the folder of {}", spec.dir, o.name());
@@ -281,7 +285,7 @@ impl Registry {
 
     pub fn remove(&self, id: &str) -> anyhow::Result<InstanceSpec> {
         let s = self.get(id)?;
-        if s.pid().is_some() {
+        if s.pid().is_some() || s.preparing() {
             anyhow::bail!("stop {} first", s.name());
         }
         self.list.write().unwrap().retain(|x| x.id != s.id);
@@ -388,6 +392,7 @@ pub fn add_from_setup(s: &satellite_proto::SetupServer) -> anyhow::Result<()> {
         description: None,
         limits: Default::default(),
         branch: String::new(),
+        update_on_start: false,
         keep_backups: 10,
     })?;
     Ok(())
@@ -413,6 +418,7 @@ fn from_legacy(c: &crate::config::ServerConfig, state: &State) -> InstanceSpec {
         description: None,
         limits: Default::default(),
         branch: String::new(),
+        update_on_start: false,
         keep_backups: 10,
     }
 }
