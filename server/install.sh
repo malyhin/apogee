@@ -11,9 +11,12 @@
 # From a copy of the project (server/install.sh):
 #   sudo bash install.sh              install (or update the program; settings and pairings are kept)
 #   sudo bash install.sh --uninstall  remove it
-# There, a ready-made build in server/bin/satellite-agent-<arch> is used if present; otherwise the agent is
-# compiled here from the whole Apogee folder (server/ and shared/), which needs Rust (offered below) and a few
-# minutes; with neither, the newest release is downloaded as above.
+# There, a ready-made build in server/bin/satellite-agent-<arch> is used if present, with its signature beside it
+# (.sig, from the same release); otherwise the agent is compiled here from the whole Apogee folder (server/ and
+# shared/), which needs Rust (offered below) and a few minutes; with neither, the newest release is downloaded as above.
+#
+# A build made elsewhere is only installed when its signature matches the project's release key. There's no way
+# around that check: without what it needs (OpenSSL 3), nothing is installed.
 
 # works when started with sh, or without the executable mark (as after copying from Windows)
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -53,6 +56,30 @@ fetch() {
   else die "this needs curl or wget to download (sudo apt install curl)"; fi
 }
 
+# signed FILE ASSET SIGFILE KEY: whether SIGFILE is the release key's signature for FILE as ASSET. The signature is
+# "satellite-sig-v1 <base64>" over "satellite-update-v1\n<asset>\n<sha256 hex>\n", Ed25519.
+signed() {
+  local w ok=1; w=$(mktemp -d) || return 1
+  printf 'satellite-update-v1\n%s\n%s\n' "$2" "$(sha256sum < "$1" | cut -d' ' -f1)" > "$w/msg"
+  sed -n 's/^satellite-sig-v1 //p' "$3" | base64 -d > "$w/sig" 2>/dev/null
+  # the raw 32-byte public key, wrapped as the DER that openssl reads (the fixed Ed25519 header)
+  { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo "$4" | base64 -d; } > "$w/pub.der" 2>/dev/null
+  openssl pkeyutl -verify -pubin -inkey "$w/pub.der" -keyform DER -rawin -in "$w/msg" -sigfile "$w/sig" >/dev/null 2>&1 && ok=0
+  rm -rf "$w"; return $ok
+}
+openssl3() { command -v openssl >/dev/null && openssl version 2>/dev/null | grep -q '^OpenSSL [3-9]'; }
+# check_build FILE ASSET SIGFILE KEY: stops here unless the build is signed with the release key
+check_build() {
+  if [ -z "$4" ] || [ "$4" = NONE ]; then die "the project has no release key (server/keys/update.pub), so this build can't be checked: not installing it"; fi
+  if ! command -v openssl >/dev/null && command -v apt-get >/dev/null && yesno "OpenSSL is needed to check the build's signature. Install it with apt?" y; then
+    apt-get update -qq && apt-get install -y -qq openssl
+  fi
+  openssl3 || die "checking the build's signature needs OpenSSL 3 (Debian 12, Ubuntu 22.04, Raspberry Pi OS 12 or newer have it): not installing it"
+  signed "$1" "$2" "$3" "$4" || die "the build's signature doesn't match the project's release key: not installing it"
+  echo "Signature checked."
+}
+key_in() { grep -v '^#' | grep -v '^ *$' | head -1; }
+
 [ "$(uname -s)" = Linux ] || die "the agent runs on Linux"
 command -v systemctl >/dev/null || die "this needs systemd (Raspberry Pi OS, Debian, Ubuntu, Fedora... all have it)"
 if [ "$(id -u)" != 0 ]; then
@@ -63,9 +90,14 @@ INVOKER=${SUDO_USER:-root}
 
 if [ "${1:-}" = --uninstall ]; then
   say "Removing the Satellite agent"
+  # (the agent first: it saves and stops its servers)
   systemctl disable --now satellite-agent 2>/dev/null
-  rm -f "$UNIT" "$BIN"; systemctl daemon-reload
-  if yesno "Also delete its settings and identity ($ETC, $STATE)? Managers would have to pair again" n; then rm -rf "$ETC" "$STATE"; fi
+  systemctl disable --now satellite-agent-update.path satellite-sandbox.socket 2>/dev/null
+  rm -f "$UNIT" "$BIN" "$BIN.old" /etc/systemd/system/satellite-agent-{update.service,update.path,rollback.service} /etc/systemd/system/satellite-sandbox{.socket,@.service}
+  systemctl daemon-reload
+  rm -f /run/satellite/sandbox.sock /run/satellite/lock /run/satellite/locks/*; rmdir /run/satellite/{sandbox,locks} /run/satellite 2>/dev/null
+  command -v nft >/dev/null && nft delete table inet satellite_sandbox 2>/dev/null
+  if yesno "Also delete its settings and identity ($ETC, $STATE)? Managers would have to pair again" n; then rm -rf "$ETC" "$STATE" "$STATE-system"; fi
   echo "Removed. Game servers and their files are untouched."
   exit 0
 fi
@@ -75,34 +107,26 @@ case $ARCH in aarch64|arm64) ARCH=aarch64 ;; x86_64|amd64) ARCH=x86_64 ;; *) die
 
 # ---------------- the program ----------------
 say "Satellite agent for $ARCH"
-PREBUILT=$SRC/bin/satellite-agent-$ARCH
+ASSET=satellite-agent-$ARCH
+PREBUILT=$SRC/bin/$ASSET
+TMP=$(mktemp -d) || die "couldn't make a temporary folder"
+trap 'rm -rf "$TMP"' EXIT
 if [ -f "$PREBUILT" ]; then
   echo "Using the ready-made build in server/bin/."
-  chmod +x "$PREBUILT"; NEWBIN=$PREBUILT
+  [ -f "$PREBUILT.sig" ] || die "server/bin/$ASSET has no signature beside it ($ASSET.sig, from the same release): not installing it. Add it, or remove the build to compile it here"
+  # a copy only root can change is what gets checked and installed
+  cp "$PREBUILT" "$TMP/$ASSET" && cp "$PREBUILT.sig" "$TMP/$ASSET.sig" || die "couldn't read it"
+  check_build "$TMP/$ASSET" "$ASSET" "$TMP/$ASSET.sig" "$(key_in < "$SRC/keys/update.pub")"
+  chmod +x "$TMP/$ASSET"; NEWBIN=$TMP/$ASSET
 elif [ ! -f "$ROOT/Cargo.toml" ] || [ ! -d "$ROOT/shared" ]; then
   # no build and no source here: the release's own build, checked against the project's release key
   VER=${SATELLITE_VERSION:-}
   if [ -n "$VER" ]; then URL=https://github.com/$REPO/releases/download/$VER; else URL=https://github.com/$REPO/releases/latest/download; fi
-  ASSET=satellite-agent-$ARCH
-  TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
   echo "Downloading ${VER:-the newest release} from github.com/$REPO."
   fetch "$URL/$ASSET" "$TMP/$ASSET" || die "couldn't download $URL/$ASSET (is there a release with a build for $ARCH?)"
-  fetch "$URL/$ASSET.sig" "$TMP/$ASSET.sig" || die "couldn't download its signature ($ASSET.sig)"
-  # the signature: "satellite-sig-v1 <base64>" over "satellite-update-v1\n<asset>\n<sha256 hex>\n", Ed25519
-  KEY=$(fetch "$RAW/server/keys/update.pub" /dev/stdout 2>/dev/null | grep -v '^#' | grep -v '^ *$' | head -1)
-  if [ -z "$KEY" ] || [ "$KEY" = NONE ]; then
-    die "the project has no release key yet (server/keys/update.pub), so the download can't be checked"
-  elif command -v openssl >/dev/null && openssl version 2>/dev/null | grep -q '^OpenSSL [3-9]'; then
-    printf 'satellite-update-v1\n%s\n%s\n' "$ASSET" "$(sha256sum "$TMP/$ASSET" | cut -d' ' -f1)" > "$TMP/msg"
-    sed -n 's/^satellite-sig-v1 //p' "$TMP/$ASSET.sig" | base64 -d > "$TMP/sig" 2>/dev/null
-    # the raw 32-byte public key, wrapped as the DER that openssl reads (the fixed Ed25519 header)
-    { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo "$KEY" | base64 -d; } > "$TMP/pub.der" 2>/dev/null
-    openssl pkeyutl -verify -pubin -inkey "$TMP/pub.der" -keyform DER -rawin -in "$TMP/msg" -sigfile "$TMP/sig" >/dev/null 2>&1 \
-      || die "the download's signature doesn't match the project's release key: not installing it"
-    echo "Signature checked."
-  else
-    echo "(OpenSSL 3 isn't here to check the signature; the download came over HTTPS from GitHub.)"
-  fi
+  fetch "$URL/$ASSET.sig" "$TMP/$ASSET.sig" || die "couldn't download its signature ($ASSET.sig): not installing it"
+  fetch "$RAW/server/keys/update.pub" "$TMP/update.pub" || die "couldn't download the project's release key to check the build with: not installing it"
+  check_build "$TMP/$ASSET" "$ASSET" "$TMP/$ASSET.sig" "$(key_in < "$TMP/update.pub")"
   chmod +x "$TMP/$ASSET"; NEWBIN=$TMP/$ASSET
 else
   echo "Compiling it here (once; a few minutes on a Raspberry Pi)."
@@ -144,6 +168,14 @@ fi
 # what they lack (Delegate=yes for instance limits, the rollback on repeated failures)
 "$BIN" --config "$CONF" install-units >/dev/null || die "couldn't write the update services"
 
+# what sandboxed servers need: the firewall tool that keeps them to the internet, and network cards of their own
+if ! { command -v nft && command -v ip; } >/dev/null; then
+  if command -v apt-get >/dev/null && yesno "Servers can run in a sandbox, which needs nftables and iproute2. Install them with apt?" y; then
+    { apt-get update -qq && apt-get install -y -qq nftables iproute2; } || echo "That didn't work; servers can still run without a sandbox."
+  else
+    echo "Without nftables and iproute2, servers can only run without a sandbox."
+  fi
+fi
 if systemctl is-enabled ferrite-server >/dev/null 2>&1; then
   if yesno "The older 'ferrite-server' service is enabled. Satellite will run the server instead: disable the old one?" y; then
     systemctl disable --now ferrite-server

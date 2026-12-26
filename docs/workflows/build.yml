@@ -1,6 +1,6 @@
 # Builds ready-made binaries on every push: Satellite, the agent, for Linux arm64 / x86-64 (static, musl: runs on
-# any distribution) and Apogee, the Windows app. Download them from the run's "Artifacts"; put the agent in
-# server/bin/ on the device and install.sh uses it instead of compiling. (Releases: release.yml.)
+# any distribution) and Apogee, the Windows app. Download them from the run's "Artifacts". They aren't signed, so
+# install.sh refuses this agent: on a device, use a release (release.yml) or compile it there.
 name: build
 on:
   push:

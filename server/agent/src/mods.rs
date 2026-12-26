@@ -8,6 +8,7 @@
 //! environment script, so start.sh stays as it is. Carbon also updates itself when the server starts.
 
 use crate::files::Files;
+use crate::own::as_user;
 use crate::server::Server;
 use satellite_proto::{InstanceSpec, JobEvent, ServerState};
 use serde_json::{json, Value};
@@ -58,27 +59,8 @@ pub fn owner(s: &Server) -> anyhow::Result<(u32, u32)> {
     Ok((uid, gid))
 }
 
-/// Runs `f` with the server's user's access to files (this thread only). Plugins can change anything in the
-/// server's folder, so an agent running as root doesn't follow what's there (a link, say) with root's access; and
-/// what's made belongs to that user.
-pub fn as_user<T>(ids: (u32, u32), f: impl FnOnce() -> T) -> T {
-    use nix::unistd::{setfsgid, setfsuid, Gid, Uid};
-    struct Back(Uid, Gid);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            setfsuid(self.0);
-            setfsgid(self.1);
-        }
-    }
-    if !crate::pty::is_root() {
-        return f();
-    }
-    let gid = setfsgid(Gid::from_raw(ids.1));
-    let _back = Back(setfsuid(Uid::from_raw(ids.0)), gid);
-    f()
-}
-
-/// `as_user`, off the main thread.
+/// Runs `f` with the server's user's access to files, off the main thread. Plugins can change anything in the server's
+/// folder, so an agent running as root doesn't follow what's there with root's access (see own.rs).
 pub async fn on_disk<T: Send + 'static>(ids: (u32, u32), f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
     tokio::task::spawn_blocking(move || as_user(ids, f)).await?
 }
@@ -145,7 +127,7 @@ async fn loaded(s: &Server) -> Option<bool> {
         return None;
     }
     let (port, pw) = crate::rcon::of(s).ok()?;
-    match crate::rcon::command(port, &pw, "c.version", 3).await {
+    match crate::rcon::command(port.clone(), &pw, "c.version", 3).await {
         Ok(r) if r.trim_start().starts_with("Carbon ") => Some(true),
         // without Carbon there's no such command, and no answer to it: does the server answer anything?
         _ => crate::rcon::serverinfo(port, &pw).await.map(|_| false),

@@ -89,12 +89,9 @@ pub fn list(id: &str) -> Vec<Meta> {
     out
 }
 
-fn give_to(p: &Path, run_as: &str) {
-    if crate::pty::is_root() && !run_as.is_empty() {
-        if let Ok((u, g)) = crate::setup::owner_ids(run_as) {
-            let _ = std::os::unix::fs::chown(p, Some(u), Some(g));
-        }
-    }
+/// Whose the instance's files and backups are, when the agent is root and has to say so.
+fn whose(s: &Server) -> anyhow::Result<Option<crate::own::Ids>> {
+    if crate::pty::is_root() { crate::mods::owner(s).map(Some) } else { Ok(None) }
 }
 
 /// What a backup holds, relative to the instance's folder.
@@ -124,12 +121,12 @@ pub async fn create(s: &Arc<Server>, scope: &str, kind: &str, label: &str, emit:
     if what.is_empty() {
         anyhow::bail!("there's nothing to back up yet in {} (no saves)", dir.display());
     }
+    // the server's user can change this folder while it's written to (it's theirs): it's opened once, without
+    // following links, and everything goes through that; tar itself runs as that user
+    let ids = whose(s)?;
     let out_dir = dir_for(&s.id);
-    std::fs::create_dir_all(&out_dir)?;
-    give_to(&out_dir, &spec.run_as);
-    if let Some(p) = out_dir.parent() {
-        give_to(p, &spec.run_as);
-    }
+    let real = real_dir(&out_dir)?;
+    let folder = crate::own::make_dirs(&real, ids)?;
     let now = crate::state::now();
     // two backups in the same second: numbered
     let mut name = format!("{}-{}.tar.gz", crate::history::local_stamp(now), kind);
@@ -138,39 +135,48 @@ pub async fn create(s: &Arc<Server>, scope: &str, kind: &str, label: &str, emit:
         name = format!("{}-{}-{n}.tar.gz", crate::history::local_stamp(now), kind);
         n += 1;
     }
-    let out = out_dir.join(&name);
-    let part = out_dir.join(format!(".{name}.part"));
+    let part = crate::own::part_name(&name);
+    let packed = crate::own::create(&folder, &part, 0o644, ids)?;
     let total: u64 = what.iter().map(|m| crate::fileops::tree_size(&dir.join(m))).sum::<u64>().max(1);
     line(format!("Backing up {} ({}: about {} MB before compressing)", s.name(), if scope == "full" { "the whole folder" } else { "saves, plugins and settings" }, total / 1_000_000));
     let mut cmd = tokio::process::Command::new("tar");
-    cmd.arg("--use-compress-program=gzip -1").arg("-cf").arg(&part).arg("-C").arg(&dir).args(&what);
-    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn()?;
+    cmd.arg("--use-compress-program=gzip -1").args(["-c", "-f", "-"]).args(&what).current_dir(&dir);
+    crate::own::command_as(&mut cmd, ids);
+    cmd.stdout(packed.try_clone()?).stderr(std::process::Stdio::null());
+    let started = cmd.spawn();
+    if started.is_err() {
+        let _ = crate::own::remove(&folder, &part);
+    }
+    let mut child = started?;
     // progress: compressed size against the folder's size (roughly; saves compress well)
     let status = loop {
         tokio::select! {
             st = child.wait() => break st?,
             _ = tokio::time::sleep(Duration::from_millis(700)) => {
-                let done = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                let done = packed.metadata().map(|m| m.len()).unwrap_or(0);
                 emit(JobEvent { progress: Some((done as f32 * 2.0 / total as f32).min(0.98)), ..Default::default() });
             }
         }
     };
     // tar's 1: a file changed while it was read (the server kept writing): the backup is still good
     if !(status.success() || status.code() == Some(1)) {
-        let _ = std::fs::remove_file(&part);
+        let _ = crate::own::remove(&folder, &part);
         anyhow::bail!("tar failed ({status})");
     }
-    std::fs::rename(&part, &out)?;
-    give_to(&out, &spec.run_as);
+    crate::own::rename_in(&folder, &part, &name)?;
     let (build, branch) = crate::steam::installed(&dir).map(|(b, br)| (Some(b), Some(br))).unwrap_or((None, None));
-    let meta = Meta { name: name.clone(), instance: s.id.clone(), created_unix: now, scope: scope.into(), kind: kind.into(), label: label.trim().chars().take(100).collect(), size: std::fs::metadata(&out)?.len(), game: spec.game.clone(), build, branch, path_shown: None };
-    let mp = out_dir.join(format!("{name}.json"));
-    std::fs::write(&mp, serde_json::to_vec_pretty(&meta)?)?;
-    give_to(&mp, &spec.run_as);
+    let meta = Meta { name: name.clone(), instance: s.id.clone(), created_unix: now, scope: scope.into(), kind: kind.into(), label: label.trim().chars().take(100).collect(), size: packed.metadata()?.len(), game: spec.game.clone(), build, branch, path_shown: None };
+    crate::own::put(&folder, &format!("{name}.json"), &serde_json::to_vec_pretty(&meta)?, 0o644, ids)?;
     line(format!("Backup done: {name} ({} MB)", meta.size / 1_000_000));
     prune(&s.id, spec.keep_backups);
     Ok(meta)
+}
+
+/// A backups folder's real path: the instances' folder can be reached through a link, but what's below it can't.
+fn real_dir(dir: &Path) -> anyhow::Result<PathBuf> {
+    // <instances>/.backups/<identity>
+    let (Some(base), Some(backups), Some(id)) = (dir.parent().and_then(|p| p.parent()), dir.parent().and_then(|p| p.file_name()), dir.file_name()) else { anyhow::bail!("bad backups folder") };
+    Ok(base.canonicalize().map_err(|e| anyhow::anyhow!("{}: {e}", base.display()))?.join(backups).join(id))
 }
 
 /// Keeps the newest `keep` automatic backups (manual ones aren't counted or removed).
@@ -178,10 +184,10 @@ fn prune(id: &str, keep: u32) {
     if keep == 0 {
         return;
     }
-    let dir = dir_for(id);
+    let Ok(dir) = real_dir(&dir_for(id)).and_then(|d| crate::own::open_dir(&d)) else { return };
     for m in list(id).into_iter().filter(|m| m.kind != "manual").skip(keep as usize) {
-        let _ = std::fs::remove_file(dir.join(&m.name));
-        let _ = std::fs::remove_file(dir.join(format!("{}.json", m.name)));
+        let _ = crate::own::remove(&dir, &m.name);
+        let _ = crate::own::remove(&dir, &format!("{}.json", m.name));
     }
 }
 
@@ -189,17 +195,17 @@ pub fn delete(id: &str, name: &str) -> anyhow::Result<()> {
     if !valid_name(name) {
         anyhow::bail!("no such backup");
     }
-    let dir = dir_for(id);
-    std::fs::remove_file(dir.join(name)).map_err(|_| anyhow::anyhow!("no backup {name}"))?;
-    let _ = std::fs::remove_file(dir.join(format!("{name}.json")));
+    let dir = crate::own::open_dir(&real_dir(&dir_for(id))?)?;
+    crate::own::remove(&dir, name).map_err(|_| anyhow::anyhow!("no backup {name}"))?;
+    let _ = crate::own::remove(&dir, &format!("{name}.json"));
     Ok(())
 }
 
 /// An instance's new identity: its backups move along.
 pub fn rename_instance(old: &str, new: &str) {
     let (a, b) = (dir_for(old), dir_for(new));
-    if a.exists() && !b.exists() {
-        let _ = std::fs::rename(a, b);
+    if let (Ok(a), Ok(b)) = (real_dir(&a), real_dir(&b)) {
+        let _ = crate::own::rename(&a, &b);
     }
 }
 
@@ -211,10 +217,10 @@ pub async fn restore(s: &Arc<Server>, name: &str, emit: &(dyn Fn(JobEvent) + Sen
     if s.pid().is_some() {
         anyhow::bail!("stop {} first: a backup goes back only while it's stopped", s.name());
     }
-    let archive = dir_for(&s.id).join(name);
-    if !archive.is_file() {
-        anyhow::bail!("no backup {name}");
-    }
+    let ids = whose(s)?;
+    let folder = real_dir(&dir_for(&s.id)).and_then(|d| crate::own::open_dir(&d)).map_err(|_| anyhow::anyhow!("no backup {name}"))?;
+    let archive = || crate::own::open_file(&folder, name).map_err(|_| anyhow::anyhow!("no backup {name}"));
+    archive()?;
     let meta = list(&s.id).into_iter().find(|m| m.name == name);
     let scope = meta.as_ref().map(|m| m.scope.clone()).unwrap_or_else(|| "full".into());
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
@@ -226,7 +232,7 @@ pub async fn restore(s: &Arc<Server>, name: &str, emit: &(dyn Fn(JobEvent) + Sen
     let _hold = s.hold("having a backup restored")?;
     let dir = s.dir();
     // the archive's top-level entries
-    let out = tokio::process::Command::new("tar").arg("-tzf").arg(&archive).output().await?;
+    let out = tokio::process::Command::new("tar").args(["-t", "-z", "-f", "-"]).stdin(archive()?).output().await?;
     if !out.status.success() {
         anyhow::bail!("the backup can't be read (damaged?)");
     }
@@ -237,7 +243,7 @@ pub async fn restore(s: &Arc<Server>, name: &str, emit: &(dyn Fn(JobEvent) + Sen
         .collect();
     // a full backup replaces the whole folder: what's there now and isn't in it goes aside too
     if scope == "full" {
-        for e in std::fs::read_dir(&dir)?.flatten() {
+        for e in crate::own::maybe_as(ids, || std::fs::read_dir(&dir))?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             if !n.starts_with(".restore-old-") {
                 tops.push(n);
@@ -248,32 +254,36 @@ pub async fn restore(s: &Arc<Server>, name: &str, emit: &(dyn Fn(JobEvent) + Sen
     tops.dedup();
     // whatever would be replaced goes aside, and comes back if extracting fails
     let aside = dir.join(format!(".restore-old-{}", crate::state::now()));
-    std::fs::create_dir_all(&aside)?;
-    for t in &tops {
-        let p = dir.join(t);
-        if p.exists() || p.is_symlink() {
-            std::fs::rename(&p, aside.join(t))?;
-        }
-    }
-    line(format!("Restoring {name}"));
-    let ok = tokio::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&dir).arg("--no-same-owner").status().await?.success();
-    if !ok {
+    // all of it as the server's user: it's their folder
+    crate::own::maybe_as(ids, || -> std::io::Result<()> {
+        std::fs::create_dir_all(&aside)?;
         for t in &tops {
-            let _ = std::fs::remove_dir_all(dir.join(t));
-            let _ = std::fs::remove_file(dir.join(t));
-            if aside.join(t).exists() {
-                let _ = std::fs::rename(aside.join(t), dir.join(t));
+            let p = dir.join(t);
+            if p.exists() || p.is_symlink() {
+                std::fs::rename(&p, aside.join(t))?;
+            }
+        }
+        Ok(())
+    })?;
+    line(format!("Restoring {name}"));
+    let mut cmd = tokio::process::Command::new("tar");
+    cmd.args(["-x", "-z", "-f", "-", "--no-same-owner"]).current_dir(&dir).stdin(archive()?);
+    crate::own::command_as(&mut cmd, ids);
+    let ok = cmd.status().await?.success();
+    crate::own::maybe_as(ids, || {
+        if !ok {
+            for t in &tops {
+                let _ = std::fs::remove_dir_all(dir.join(t));
+                let _ = std::fs::remove_file(dir.join(t));
+                if aside.join(t).exists() {
+                    let _ = std::fs::rename(aside.join(t), dir.join(t));
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&aside);
+    });
+    if !ok {
         anyhow::bail!("unpacking the backup failed; everything is as it was");
-    }
-    let _ = std::fs::remove_dir_all(&aside);
-    let spec = s.spec();
-    if crate::pty::is_root() && !spec.run_as.is_empty() {
-        let (u, g) = crate::setup::owner_ids(&spec.run_as)?;
-        let d = dir.clone();
-        tokio::task::spawn_blocking(move || crate::setup::chown_tree(&d, u, g)).await?;
     }
     line("Restored".into());
     Ok(serde_json::json!({ "restored": name }))

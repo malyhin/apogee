@@ -5,7 +5,7 @@
 use crate::games;
 use crate::server::Server;
 use crate::state::State;
-use satellite_proto::{InstanceSpec, Port, ServerStatus};
+use satellite_proto::{InstanceSpec, Isolation, Port, ServerStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -129,9 +129,7 @@ impl Registry {
     pub fn save(&self) -> anyhow::Result<()> {
         let saved = Saved { root: self.root(), instances: self.all().iter().map(|s| s.spec()).collect() };
         let p = self.state.dir.join("instances.json");
-        satellite_proto::identity::write_private(&p, &serde_json::to_vec_pretty(&saved)?)?;
-        self.state.give_to_owner(&p);
-        Ok(())
+        satellite_proto::identity::write_private(&p, &serde_json::to_vec_pretty(&saved)?)
     }
 
     fn changed(&self) {
@@ -164,7 +162,26 @@ impl Registry {
             anyhow::bail!("no folder {}", spec.dir);
         }
         crate::limits::check(&spec.limits)?;
+        crate::sandbox::check(spec)?;
         games::check_ports(&spec.ports)
+    }
+
+    /// Refuses a sandbox whose folder has another instance's in it, and an address another instance has.
+    fn check_apart(id: &str, spec: &InstanceSpec, all: &[Arc<Server>]) -> anyhow::Result<()> {
+        if spec.isolation == Isolation::Process {
+            return Ok(());
+        }
+        let ip = |s: &InstanceSpec| crate::sandbox::own_network(s).then(|| crate::sandbox::parse_address(&s.network.address).ok().map(|a| (a.0, s.network.vlan))).flatten();
+        for o in all.iter().filter(|o| o.id != id) {
+            let other = o.spec();
+            if Path::new(&other.dir).starts_with(&spec.dir) {
+                anyhow::bail!("the folder of {} is inside {}, so a sandbox there would reach it", other.name, spec.dir);
+            }
+            if ip(spec).is_some() && ip(spec) == ip(&other) {
+                anyhow::bail!("{} is the address of {} already", spec.network.address, other.name);
+            }
+        }
+        Ok(())
     }
 
     /// Adds an instance for a folder that's ready. Its id comes from its name.
@@ -186,6 +203,7 @@ impl Registry {
         if let Some(o) = l.iter().find(|s| Path::new(&s.spec().dir) == Path::new(&spec.dir)) {
             anyhow::bail!("{} is already the folder of {}", spec.dir, o.name());
         }
+        Self::check_apart("", &spec, &l)?;
         if spec.id.is_empty() {
             // none chosen: from the name, numbered if taken
             let base = slug(&spec.name);
@@ -218,6 +236,11 @@ impl Registry {
             spec.run_as = s.spec().run_as;
         }
         Self::check(&spec)?;
+        Self::check_apart(&s.id, &spec, &self.all())?;
+        let old = s.spec();
+        if (old.isolation, &old.network) != (spec.isolation, &spec.network) && (s.pid().is_some() || s.preparing()) {
+            anyhow::bail!("stop {} first: its sandbox and its address change only while it's stopped", s.name());
+        }
         s.set_spec(spec);
         self.save()?;
         self.changed();
@@ -258,7 +281,8 @@ impl Registry {
                 if to.exists() {
                     anyhow::bail!("{} already exists: choose another identity, or keep the folder's name", to.display());
                 }
-                std::fs::rename(&from, &to).map_err(|e| anyhow::anyhow!("couldn't rename {} to {}: {e}", from.display(), to.display()))?;
+                let real = from.canonicalize()?;
+                crate::own::rename(&real, &real.with_file_name(new_id)).map_err(|e| anyhow::anyhow!("couldn't rename {} to {}: {e}", from.display(), to.display()))?;
                 spec.dir = to.to_string_lossy().into();
             }
         }
@@ -300,9 +324,14 @@ impl Registry {
     }
 
     /// Refuses ports another running instance uses, or something else on the device listens on.
-    pub fn check_ports_free(&self, id: &str, ports: &[Port]) -> anyhow::Result<()> {
+    /// (Not for one with an address of its own: there all ports are its own.)
+    pub fn check_ports_free(&self, spec: &InstanceSpec) -> anyhow::Result<()> {
+        let ports = &spec.ports;
+        if crate::sandbox::own_network(spec) {
+            return Ok(());
+        }
         for other in self.all() {
-            if other.id == id || other.pid().is_none() {
+            if other.id == spec.id || other.pid().is_none() || crate::sandbox::own_network(&other.spec()) {
                 continue;
             }
             let theirs = other.spec().ports;
@@ -365,6 +394,17 @@ fn guess_game(dir: &Path, has_rcon: bool) -> &'static str {
     }
 }
 
+/// Has every saved instance run as this user, whatever the list says (it was theirs to write).
+pub fn only_as(state_dir: &Path, user: &str) -> anyhow::Result<()> {
+    let path = state_dir.join("instances.json");
+    let Ok(b) = std::fs::read(&path) else { return Ok(()) };
+    let mut saved: Saved = serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    for i in saved.instances.iter_mut() {
+        i.run_as = user.to_string();
+    }
+    satellite_proto::identity::write_private(&path, &serde_json::to_vec_pretty(&saved)?)
+}
+
 /// The game server chosen in setup, as an instance (unless one already has its folder); the instances' folder
 /// becomes the one it's in.
 pub fn add_from_setup(s: &satellite_proto::SetupServer) -> anyhow::Result<()> {
@@ -394,6 +434,8 @@ pub fn add_from_setup(s: &satellite_proto::SetupServer) -> anyhow::Result<()> {
         branch: String::new(),
         update_on_start: false,
         keep_backups: 10,
+        isolation: s.isolation,
+        network: Default::default(),
     })?;
     Ok(())
 }
@@ -420,6 +462,8 @@ fn from_legacy(c: &crate::config::ServerConfig, state: &State) -> InstanceSpec {
         branch: String::new(),
         update_on_start: false,
         keep_backups: 10,
+        isolation: Default::default(),
+        network: Default::default(),
     }
 }
 
@@ -470,7 +514,13 @@ mod tests {
         assert_eq!(r.update("main-server-2", c).unwrap().id, "main-server-2");
         assert_eq!(r.get("main-server-2").unwrap().name(), "Second");
         // nothing runs, so no clash
-        assert!(r.check_ports_free("main-server", &r.get("main-server").unwrap().spec().ports).is_ok());
+        assert!(r.check_ports_free(&r.get("main-server").unwrap().spec()).is_ok());
+        // a sandbox can't hold another instance's folder, nor two of them one address
+        let sandboxed = |name: &str, dir: &str, a: &str| InstanceSpec { isolation: Isolation::Sandbox, network: satellite_proto::Network { address: a.into(), ..Default::default() }, ..spec(name, dir) };
+        assert!(Registry::check_apart("", &sandboxed("Outer", ".", ""), &r.all()).is_err());
+        let one = [Server::new(InstanceSpec { id: "one".into(), ..sandboxed("One", "a", "192.168.88.21") }, r.state.clone())];
+        assert!(Registry::check_apart("two", &sandboxed("Two", "b", "192.168.88.21/24"), &one).is_err());
+        assert!(Registry::check_apart("two", &sandboxed("Two", "b", "192.168.88.22"), &one).is_ok() && Registry::check_apart("one", &one[0].spec(), &one).is_ok());
         // the list survives a restart (saved in the state folder)
         let saved: Saved = serde_json::from_slice(&std::fs::read(d.join("state/instances.json")).unwrap()).unwrap();
         assert_eq!(saved.instances.len(), 2);

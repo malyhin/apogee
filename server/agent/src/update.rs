@@ -5,7 +5,9 @@
 //! leaves it in `<state>/update/` with a `ready` marker. A small root service (satellite-agent-update, started by
 //! a systemd path unit when the marker appears) runs the installed agent as `apply-update`: it copies the staged
 //! build somewhere only root can write, checks the signature again on that copy, keeps the current program as
-//! `.old`, swaps the new one in and restarts the agent. If the new agent then fails to start five times within
+//! `.old`, swaps the new one in and restarts the agent. An older build is refused, signed or not: its known holes
+//! would come back with it. What root writes down about it goes in a folder of root's (`system_dir`), as the state
+//! folder can belong to the server's user. If the new agent then fails to start five times within
 //! five minutes, systemd runs satellite-agent-rollback, which puts `.old` back (only within 15 minutes of an
 //! update). So the agent itself needs no root to update, in server-only mode too.
 //!
@@ -29,6 +31,8 @@ pub fn built_repo() -> &'static str {
 pub const UNIT_UPDATE: &str = "/etc/systemd/system/satellite-agent-update.service";
 pub const UNIT_UPDATE_PATH: &str = "/etc/systemd/system/satellite-agent-update.path";
 pub const UNIT_ROLLBACK: &str = "/etc/systemd/system/satellite-agent-rollback.service";
+pub const UNIT_SANDBOX_SOCKET: &str = "/etc/systemd/system/satellite-sandbox.socket";
+pub const UNIT_SANDBOX: &str = "/etc/systemd/system/satellite-sandbox@.service";
 const MAX_SIZE: u64 = 200 * 1024 * 1024;
 
 /// The asset's name for this device: satellite-agent-aarch64 or satellite-agent-x86_64.
@@ -65,6 +69,23 @@ fn update_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("update")
 }
 
+/// Root's own folder next to the state folder (/var/lib/satellite-system): what root keeps where no one else can
+/// change it. Everyone can read it.
+pub fn system_dir(state_dir: &Path) -> PathBuf {
+    let mut n = state_dir.file_name().unwrap_or_default().to_os_string();
+    n.push("-system");
+    state_dir.with_file_name(n)
+}
+
+/// Refuses a build older than this one.
+fn refuse_older(new: &str) -> anyhow::Result<()> {
+    let have = env!("CARGO_PKG_VERSION");
+    if parse_version(new) < parse_version(have) {
+        anyhow::bail!("version {new} is older than the {have} that's here: an update only goes forward");
+    }
+    Ok(())
+}
+
 /// Whether this device can install updates by itself (the helper units are there).
 pub fn ready_here() -> anyhow::Result<()> {
     if public_key().is_none() {
@@ -92,13 +113,11 @@ pub fn stage(state_dir: &Path, data: &[u8], sig_text: &str) -> anyhow::Result<St
     let dir = update_dir(state_dir);
     std::fs::create_dir_all(&dir)?;
     let exe = dir.join("satellite-agent");
-    let tmp = dir.join(".satellite-agent.part");
-    std::fs::write(&tmp, data)?;
-    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    std::fs::rename(&tmp, &exe)?;
-    std::fs::write(dir.join("satellite-agent.sig"), sig_text)?;
+    let at = crate::own::open_dir(&dir.canonicalize()?)?;
+    crate::own::put(&at, "satellite-agent", data, 0o700, None)?;
+    crate::own::put(&at, "satellite-agent.sig", sig_text.as_bytes(), 0o600, None)?;
     let version = version_of(&exe)?;
-    let _ = std::fs::remove_file(dir.join("failed"));
+    refuse_older(&version)?;
     satellite_proto::identity::write_private(&dir.join("ready"), serde_json::json!({ "version": version, "from": env!("CARGO_PKG_VERSION"), "at": crate::state::now() }).to_string().as_bytes())?;
     Ok(version)
 }
@@ -154,43 +173,57 @@ pub fn download(state_dir: &Path, repo: &str, tag: &str, progress: &dyn Fn(u64, 
     stage(state_dir, &data, &sig)
 }
 
-/// Run as root by satellite-agent-update.service: installs what `stage` left. Never trusts the staged file
-/// (the agent's user could change it): copies it where only root writes, and checks that copy.
-pub fn apply(state_dir: &Path) -> anyhow::Result<()> {
-    let dir = update_dir(state_dir);
-    let ready = dir.join("ready");
-    if !ready.exists() {
+/// Reads the staged build as root, trusting nothing in that folder (the agent's user could change it at any time):
+/// no link is followed, only ordinary files are read, and the signature is checked on what was read.
+fn take_staged(dir: &std::os::fd::OwnedFd, check: &dyn Fn(&[u8], &str) -> anyhow::Result<()>) -> anyhow::Result<Vec<u8>> {
+    let sig = crate::own::read(dir, "satellite-agent.sig", 4096).map_err(|e| anyhow::anyhow!("the signature: {e}"))?;
+    let data = crate::own::read(dir, "satellite-agent", MAX_SIZE).map_err(|e| anyhow::anyhow!("the new build: {e}"))?;
+    check(&data, &String::from_utf8_lossy(&sig))?;
+    Ok(data)
+}
+
+/// Run as root by satellite-agent-update.service: installs what `stage` left, and brings the services up to date
+/// (an agent that isn't root asks for only that by leaving the marker without a build).
+pub fn apply(config: &Path, state_dir: &Path) -> anyhow::Result<()> {
+    // (nothing there, or a link: nothing to do)
+    let Ok(dir) = crate::own::open_dir(&update_dir(&state_dir.canonicalize()?)) else { return Ok(()) };
+    // the marker goes first, so a failure can't make systemd start this again and again
+    if crate::own::remove(&dir, "ready").is_err() {
         return Ok(());
     }
-    // the marker goes first, so a failure can't make systemd start this again and again
-    let _ = std::fs::remove_file(&ready);
+    let current = std::env::current_exe()?;
+    install_units(&current, config, state_dir)?;
+    if crate::own::open_file(&dir, "satellite-agent").is_err() {
+        println!("the services are up to date");
+        return Ok(());
+    }
+    let sys = system_dir(state_dir);
+    let _ = std::fs::remove_file(sys.join("failed"));
     let r = (|| -> anyhow::Result<(String, String)> {
-        let current = std::env::current_exe()?;
+        let data = take_staged(&dir, &|data, sig| verify(&asset_name(), data, sig))?;
+        // its place is a folder only root writes in
+        let bin = crate::own::open_dir(&current.parent().ok_or_else(|| anyhow::anyhow!("bad path"))?.canonicalize()?)?;
+        crate::own::put(&bin, ".satellite-agent.new", &data, 0o755, None)?;
         let new = current.with_file_name(".satellite-agent.new");
-        std::fs::copy(dir.join("satellite-agent"), &new)?;
         std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        let data = std::fs::read(&new)?;
-        let sig = std::fs::read_to_string(dir.join("satellite-agent.sig"))?;
-        if let Err(e) = verify(&asset_name(), &data, &sig) {
+        let to = version_of(&new).and_then(|v| refuse_older(&v).map(|_| v)).inspect_err(|_| {
             let _ = std::fs::remove_file(&new);
-            return Err(e);
-        }
-        let to = version_of(&new)?;
+        })?;
         std::fs::copy(&current, current.with_file_name("satellite-agent.old"))?;
         std::fs::rename(&new, &current)?;
         Ok((env!("CARGO_PKG_VERSION").to_string(), to))
     })();
-    let _ = std::fs::remove_file(dir.join("satellite-agent"));
+    let _ = crate::own::remove(&dir, "satellite-agent");
     match r {
         Ok((from, to)) => {
-            std::fs::write(dir.join("installed"), serde_json::json!({ "from": from, "to": to, "at": crate::state::now() }).to_string())?;
-            let _ = std::fs::remove_file(dir.join("rolled-back"));
+            std::fs::write(sys.join("installed"), serde_json::json!({ "from": from, "to": to, "at": crate::state::now() }).to_string())?;
+            let _ = std::fs::remove_file(sys.join("rolled-back"));
             println!("updated the agent from {from} to {to}; restarting it");
             let _ = std::process::Command::new("systemctl").args(["restart", "satellite-agent"]).status();
             Ok(())
         }
         Err(e) => {
-            std::fs::write(dir.join("failed"), serde_json::json!({ "error": e.to_string(), "at": crate::state::now() }).to_string())?;
+            std::fs::write(sys.join("failed"), serde_json::json!({ "error": e.to_string(), "at": crate::state::now() }).to_string())?;
             Err(e)
         }
     }
@@ -199,9 +232,10 @@ pub fn apply(state_dir: &Path) -> anyhow::Result<()> {
 /// The last update, for the manager ({"from", "to", "at", "rolled_back", "failed"}), and alerts for news since the
 /// agent last started.
 pub fn last_update(state_dir: &Path) -> Option<serde_json::Value> {
-    let dir = update_dir(state_dir);
+    // agents up to 1.1.1 kept these with the staged build
+    let dir = [system_dir(state_dir), update_dir(state_dir)].into_iter().find(|d| ["installed", "failed"].iter().any(|f| d.join(f).exists()))?;
     let read = |n: &str| std::fs::read_to_string(dir.join(n)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    let mut v = read("installed")?;
+    let mut v = read("installed").unwrap_or_else(|| serde_json::json!({}));
     if dir.join("rolled-back").exists() {
         v["rolled_back"] = true.into();
     }
@@ -217,6 +251,9 @@ pub fn announce(state_dir: &Path) {
     let seen = dir.join("announced");
     let Some(v) = last_update(state_dir) else { return };
     let key = v.to_string();
+    if v["to"].is_null() {
+        return;
+    }
     if std::fs::read_to_string(&seen).ok().as_deref() == Some(key.as_str()) {
         return;
     }
@@ -231,20 +268,33 @@ pub fn announce(state_dir: &Path) {
 
 /* ---------------- the systemd units ---------------- */
 
-/// The three helper units, for this agent's program and state folder. (In ExecStart, systemd reads "$" itself:
+/// The helper units, for this agent's program and state folder. (In ExecStart, systemd reads "$" itself:
 /// the shell's "$(…)" is written "$$(…)".)
 pub fn unit_files(exe: &Path, config: &Path, state_dir: &Path) -> Vec<(&'static str, String)> {
-    let upd = update_dir(state_dir);
+    let (upd, sys) = (update_dir(state_dir), system_dir(state_dir));
     let b = exe.display();
+    // the one who may ask for sandboxed servers: the agent, which runs as the state folder's owner
+    let agent = state_dir.canonicalize().ok().and_then(|d| crate::own::owner_of(&d)).map_or(0, |x| x.0);
     vec![
+        (
+            UNIT_SANDBOX_SOCKET,
+            format!("[Unit]\nDescription=Satellite agent: where it asks for sandboxed servers\n\n[Socket]\nListenStream={}\nSocketUser={agent}\nSocketMode=0600\nAccept=yes\nMaxConnections=128\n\n[Install]\nWantedBy=sockets.target\n", crate::sandbox::SOCKET),
+        ),
+        (
+            UNIT_SANDBOX,
+            format!(
+                "[Unit]\nDescription=Satellite agent: a sandboxed server\nCollectMode=inactive-or-failed\n\n[Service]\nExecStart={b} --config {} sandbox-helper\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nOOMScoreAdjust=-500\nTimeoutStopSec=120\n",
+                config.display()
+            ),
+        ),
         (UNIT_UPDATE_PATH, format!("[Unit]\nDescription=Satellite agent: watch for an update to install\n\n[Path]\nPathExists={}\n\n[Install]\nWantedBy=multi-user.target\n", upd.join("ready").display())),
         (UNIT_UPDATE, format!("[Unit]\nDescription=Satellite agent: install a checked update\n\n[Service]\nType=oneshot\nExecStart={b} --config {} apply-update\n", config.display())),
         (
             UNIT_ROLLBACK,
             format!(
                 "[Unit]\nDescription=Satellite agent: go back to the previous agent if a new one doesn't start\n\n[Service]\nType=oneshot\n\
-                 ExecStart=/bin/sh -c 'if [ -f {b}.old ] && [ -n \"$$(find {upd}/installed -mmin -15 2>/dev/null)\" ]; then mv -f {b}.old {b}; touch {upd}/rolled-back; else sleep 30; fi; systemctl reset-failed satellite-agent; systemctl start satellite-agent'\n",
-                upd = upd.display()
+                 ExecStart=/bin/sh -c 'if [ -f {b}.old ] && [ -n \"$$(find {sys}/installed -mmin -15 2>/dev/null)\" ]; then mv -f {b}.old {b}; touch {sys}/rolled-back; else sleep 30; fi; systemctl reset-failed satellite-agent; systemctl start satellite-agent'\n",
+                sys = sys.display()
             ),
         ),
     ]
@@ -280,22 +330,72 @@ pub fn install_units(exe: &Path, config: &Path, state_dir: &Path) -> anyhow::Res
             std::fs::write(crate::setup::UNIT_PATH, p)?;
         }
     }
+    let sys = system_dir(state_dir);
+    std::fs::create_dir_all(&sys)?;
+    std::fs::set_permissions(&sys, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     // the agent stages updates here: in server-only mode it runs as the state folder's owner, not root
-    let upd = update_dir(state_dir);
-    std::fs::create_dir_all(&upd)?;
-    if let Ok(md) = std::fs::metadata(state_dir) {
-        use std::os::unix::fs::MetadataExt;
-        let _ = std::os::unix::fs::chown(&upd, Some(md.uid()), Some(md.gid()));
-    }
+    crate::own::as_owner(&state_dir.canonicalize()?, || std::fs::create_dir_all(update_dir(state_dir)))?;
     let sh = |args: &[&str]| std::process::Command::new("systemctl").args(args).status().map(|s| s.success()).unwrap_or(false);
     sh(&["daemon-reload"]);
     sh(&["enable", "--now", "satellite-agent-update.path"]);
+    // (restarted, as whom it's for can have changed; sandboxes that run go on)
+    sh(&["enable", "satellite-sandbox.socket"]);
+    sh(&["restart", "satellite-sandbox.socket"]);
     Ok(())
+}
+
+/// At start: after an update, the services can still be the ones the agent before it wrote. Root writes them now; an
+/// agent that isn't root leaves the marker, and the update service does it.
+pub fn refresh_units(exe: &Path, config: &Path, state_dir: &Path) {
+    if !Path::new(UNIT_UPDATE_PATH).exists() || unit_files(exe, config, state_dir).iter().all(|(p, t)| std::fs::read_to_string(p).is_ok_and(|have| have == *t)) {
+        return;
+    }
+    let r = if crate::pty::is_root() {
+        install_units(exe, config, state_dir)
+    } else {
+        std::fs::create_dir_all(update_dir(state_dir)).map_err(Into::into).and_then(|_| satellite_proto::identity::write_private(&update_dir(state_dir).join("ready"), b"{}"))
+    };
+    if let Err(e) = r {
+        eprintln!("the agent's services couldn't be brought up to date: {e}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_build_is_not_trusted() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("sat-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dir = crate::own::open_dir(&d).unwrap();
+        let ok = |_: &[u8], _: &str| Ok(());
+        let (exe, sig) = (d.join("satellite-agent"), d.join("satellite-agent.sig"));
+        std::fs::write(d.join("secret"), "root's").unwrap();
+        // a link to something only root can read, or a pipe that never answers
+        std::os::unix::fs::symlink(d.join("secret"), &exe).unwrap();
+        std::fs::write(&sig, "s").unwrap();
+        assert!(take_staged(&dir, &ok).is_err());
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::remove_file(&sig).unwrap();
+        std::fs::write(&exe, "build").unwrap();
+        nix::unistd::mkfifo(&sig, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert!(take_staged(&dir, &ok).is_err());
+        std::fs::remove_file(&sig).unwrap();
+        std::fs::write(&sig, "s").unwrap();
+        assert_eq!(take_staged(&dir, &ok).unwrap(), b"build");
+        assert!(take_staged(&dir, &|_, _| anyhow::bail!("bad signature")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn updates_only_go_forward() {
+        let (a, b, c) = parse_version(env!("CARGO_PKG_VERSION"));
+        assert!(refuse_older(&format!("{a}.{b}.{}", c + 1)).is_ok() && refuse_older(env!("CARGO_PKG_VERSION")).is_ok());
+        assert!(refuse_older("0.9.9").is_err() && refuse_older("nonsense").is_err());
+        assert_eq!(system_dir(Path::new("/var/lib/satellite")), Path::new("/var/lib/satellite-system"));
+    }
 
     #[test]
     fn signatures() {

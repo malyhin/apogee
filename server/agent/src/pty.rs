@@ -82,15 +82,28 @@ pub fn spawn(mut cmd: tokio::process::Command, cols: u16, rows: u16, run_as: Opt
         });
     }
     let child = cmd.spawn()?;
-    let fd = pair.master;
-    let flags = nix::fcntl::fcntl(fd.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)?;
-    nix::fcntl::fcntl(fd.as_raw_fd(), nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK))?;
-    #[allow(deprecated)]
-    let master = AsyncFd::new(fd)?;
-    Ok((Pty { master }, child))
+    Ok((Pty::of(pair.master)?, child))
+}
+
+/// A new pseudo-terminal, for a program that something else starts: our side, and the program's.
+pub fn open(cols: u16, rows: u16) -> anyhow::Result<(Pty, OwnedFd)> {
+    let pair = openpty(Some(&winsize(cols, rows)), None)?;
+    // (what this process starts meanwhile must not keep it open)
+    for fd in [&pair.master, &pair.slave] {
+        nix::fcntl::fcntl(fd.as_raw_fd(), nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC))?;
+    }
+    Ok((Pty::of(pair.master)?, pair.slave))
 }
 
 impl Pty {
+    fn of(fd: OwnedFd) -> anyhow::Result<Pty> {
+        let flags = nix::fcntl::fcntl(fd.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL)?;
+        nix::fcntl::fcntl(fd.as_raw_fd(), nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK))?;
+        #[allow(deprecated)]
+        let master = AsyncFd::new(fd)?;
+        Ok(Pty { master })
+    }
+
     /// Reads what the program printed. Ok(0) means it closed its terminal (exited).
     pub async fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {

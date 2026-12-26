@@ -1,7 +1,8 @@
 //! SteamCMD, for the official Rust server (x86-64): installing and updating it on any branch, and asking Steam
 //! which builds each branch has. SteamCMD lives in the server user's home (~/steamcmd) and runs as that user.
 
-use crate::setup::{chown_tree, have, run_streamed, steam_progress, RUST_APP_ID, STEAMCMD_URL};
+use crate::own::{as_user, command_as};
+use crate::setup::{have, run_streamed, steam_progress, RUST_APP_ID, STEAMCMD_URL};
 use satellite_proto::JobEvent;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -46,17 +47,26 @@ pub async fn prepare(user: &str, emit: &(impl Fn(JobEvent) + Send + Sync)) -> an
     let steamcmd = dir.join("steamcmd.sh");
     if !steamcmd.exists() {
         line(format!("Downloading SteamCMD into {}", dir.display()));
-        std::fs::create_dir_all(&dir)?;
+        // in the user's home, so as that user
         let archive = dir.join("steamcmd_linux.tar.gz");
-        let (a2, url) = (archive.clone(), STEAMCMD_URL);
-        tokio::task::spawn_blocking(move || crate::net::download(url, &a2, 100 * 1024 * 1024, &|_, _| {})).await??;
-        if !tokio::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&dir).arg("--no-same-owner").status().await?.success() {
+        let (d2, a2) = (dir.clone(), archive.clone());
+        tokio::task::spawn_blocking(move || {
+            as_user((uid, gid), || {
+                std::fs::create_dir_all(&d2)?;
+                crate::net::download(STEAMCMD_URL, &a2, 100 * 1024 * 1024, &|_, _| {})
+            })
+        })
+        .await??;
+        let mut tar = tokio::process::Command::new("tar");
+        tar.arg("-xzf").arg(&archive).arg("--no-same-owner").current_dir(&dir);
+        command_as(&mut tar, Some((uid, gid)));
+        if !tar.status().await?.success() {
             anyhow::bail!("couldn't unpack SteamCMD");
         }
-        let _ = std::fs::remove_file(&archive);
+        as_user((uid, gid), || {
+            let _ = std::fs::remove_file(&archive);
+        });
     }
-    let d = dir.clone();
-    tokio::task::spawn_blocking(move || chown_tree(&d, uid, gid)).await?;
     Ok(Steam { steamcmd, dir, home: u.dir, user: user.to_string(), uid, gid })
 }
 
@@ -107,8 +117,7 @@ pub async fn app_update(s: &Steam, dir: &Path, branch: &str, emit: &(impl Fn(Job
         line(format!("SteamCMD stopped early; trying again ({}/3)", attempt + 1));
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
-    let (d, uid, gid) = (dir.to_path_buf(), s.uid, s.gid);
-    tokio::task::spawn_blocking(move || chown_tree(&d, uid, gid)).await?;
+    // (SteamCMD ran as the server's user, so all of it is theirs already)
     Ok(())
 }
 

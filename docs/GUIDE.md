@@ -10,6 +10,8 @@ manager" below); Satellite is its agent on each device. For the short version, s
 - [The Windows manager](#the-windows-manager)
 - [Adding and setting up a device](#adding-and-setting-up-a-device)
 - [Using it](#using-it)
+- [Instances](#instances): [sandbox or process](#sandbox-or-process), [an address of its own](#an-address-of-its-own),
+  [limits](#limits)
 - [Mods: Carbon and plugins](#mods-carbon-and-plugins)
 - [Files and the editor](#files-and-the-editor)
 - [App settings](#app-settings)
@@ -48,11 +50,13 @@ details.
 - **Paired device plus password.** Passwords are Argon2id hashes. Failed attempts are slowed down per address (up
   to 15 minutes), and everything is recorded in `/var/lib/satellite/audit.log`.
 - **RCON never leaves the device.** It's bound to `127.0.0.1` with a password only the agent knows.
+- **Servers in a sandbox.** A server that's broken into reaches its own folder and the internet, not the rest of the
+  device or your network ([more](#sandbox-or-process)).
 - **Two access modes, chosen once:**
   - *Server only*: the agent runs as the server's user, files are limited to the server folder, no system
     terminal or power actions.
   - *Full system*: the agent runs as root: files anywhere, system terminals (logged in as the user you choose, not
-    root), restart and shut down.
+    root), restart and shut down. Choosing it takes one command on the device itself, with its sudo password.
 
   After setup no manager can change the mode, even with a stolen login: only `sudo satellite-agent reset-setup` on
   the device itself reopens the setup.
@@ -77,8 +81,10 @@ Use `bash`: copying from Windows loses the file's "executable" flag, so `./serve
 `server/bin/`, the `server` folder alone is enough; compiling needs `shared/` too.
 
 The script only installs the agent:
-- If `server/bin/satellite-agent-<arch>` exists, it's used (the GitHub Actions build produces these). Otherwise it's
-  compiled on the device, and the script offers to install Rust: a few minutes on a Raspberry Pi, once.
+- If `server/bin/satellite-agent-<arch>` exists, it's used; it comes from a release, together with its signature
+  (`satellite-agent-<arch>.sig`), and without a good signature nothing is installed. Otherwise it's compiled on the
+  device, and the script offers to install Rust: a few minutes on a Raspberry Pi, once.
+- It offers to install `nftables` and `iproute2` if they're missing: servers need them to run in a sandbox.
 - It installs and starts the `satellite-agent` service, and offers to disable the older `ferrite-server` service
   and to open the port (47860) in `ufw` for your local network only.
 
@@ -93,8 +99,11 @@ account.
 | `sudo satellite-agent code` | the device's name and the current pairing code |
 | `sudo satellite-agent pair` | a new pairing code (15 minutes), to add another manager |
 | `sudo satellite-agent status` | name, device ID, mode, paired managers, account, server |
-| `sudo satellite-agent reset-setup` | forgets the mode and server choice; the next manager to connect sets it up again |
-| `sudo satellite-agent forget-managers` | unpairs every manager |
+| `sudo -k satellite-agent allow-full` | allows full-system mode, for one setup within 15 minutes (`-k` has sudo ask for the password) |
+| `sudo satellite-agent reset-setup` | forgets the mode and server choice; the next manager to connect sets it up again. Coming from server-only mode, managers have to pair again too |
+| `sudo satellite-agent forget-managers` | unpairs every manager, and ends their connections |
+| `sudo satellite-agent forget-manager ID` | the same for one of them (`status` lists them) |
+| `sudo satellite-agent allow-addresses RANGE [VLAN]` | server-only mode: which addresses sandboxed servers may have, like `192.168.88.21-192.168.88.29`; without a range it lists them, `none` forgets them |
 | `sudo satellite-agent reset-account` | deletes the account; the next pairing creates a new one |
 | `journalctl -u satellite-agent -f` | the agent's log |
 
@@ -129,7 +138,7 @@ The logo in the sidebar is the SVG in `manager/ui/index.html`.
 2. **Setup** (only the first time):
    1. *Welcome:* the device's details. On a Raspberry Pi still on a 16 KB-page kernel, a button switches it to the 4 KB
       kernel the Rust server needs (then restart the device and connect again).
-   2. *Access:* server only or full system.
+   2. *Access:* server only or full system. Full system is confirmed in the last step, on the device.
    3. *Game server:* the choices follow the device's processor.
       - **Install Rust from Steam** (x86-64): the device downloads the official Linux server with SteamCMD
         (about 10 GB; SteamCMD goes into the server user's `~/steamcmd`, and on Debian/Ubuntu the agent installs
@@ -144,10 +153,12 @@ The logo in the sidebar is the SVG in `manager/ui/index.html`.
       - **Another program:** a folder and a command.
       - **None** (full mode only).
 
-      Then: the user it runs as (never root), whether it starts with the device, and whether it restarts after a
-      crash.
+      Then: the user it runs as (never root), whether it starts with the device, whether it restarts after a crash, and
+      whether it runs in a sandbox (suggested) or as a process.
    4. *This device:* the name shown in the manager and, in full mode, the user the terminals log in as.
-   5. *Finish:* the agent writes its settings, restarts in the chosen mode, and the manager reconnects by itself.
+   5. *Finish:* for full system, run the command shown (`sudo -k satellite-agent allow-full`) on the device; the button
+      unlocks a moment later. Then the agent writes its settings, restarts in the chosen mode, and the manager
+      reconnects by itself.
 
 ## Using it
 
@@ -169,7 +180,7 @@ Each instance has its own four:
    entities, memory, CPU, threads, uptime); its ports and folder.
 2. **Console:** the server's own console, scrollback included. Typing works while it runs.
 3. **Files:** the device's Files tab, opened at the instance's folder.
-4. **Settings:** name, description, command, user, ports, `server.env`, copying and moving, deleting. **Save**
+4. **Settings:** name, description, command, user, ports, security, `server.env`, copying and moving, deleting. **Save**
    is greyed out until something changes. Leaving with unsaved changes (another tab, instance or device, the
    dashboard, the app settings, disconnecting, or copying, moving or deleting) asks first: save, discard or stay.
 
@@ -225,6 +236,49 @@ anywhere (it's up to you whether it runs there). Moved and copied instances arri
 starts" off.
 
 Deleting an instance (it has to be stopped) either keeps its folder or moves it to the trash.
+
+### Sandbox or process
+
+Each instance runs in one of two ways, chosen when it's made and in its Settings, under **Security**:
+- **Sandbox** (suggested): the server reaches its own folder and the internet. If someone breaks into it, they don't get
+  at the rest of the device, nor at other machines on your network. Players connect as usual, also from your own network.
+- **Process:** an ordinary program of the user it runs as. It can reach everything that user can, and your network. Choose
+  it for a server that needs something outside its folder, such as a database on another machine.
+
+Stop the server to switch; it works both ways, as often as you like, and its files stay as they are. Instances made
+before Apogee had sandboxes stay processes until you switch them. Going back to a process asks first: if the server was broken into
+meanwhile, what was left in its folder gets that wider reach.
+
+Good to know:
+- Inside, the server's folder is `/server`. Paths in the instance's command are translated; ones written into the
+  server's own settings have to be relative, or start with `/server`.
+- The folder needs to be the server's own (not a home folder, nor one with another instance in it), without links that
+  lead out of it. If there are any, the console names them at the start.
+- It needs Linux 5.12 or newer, cgroup v2, `nftables` and `iproute2`: Debian 12 and 13, Ubuntu 22.04 and newer and
+  Raspberry Pi OS 12 and newer do. If something's missing, the choice says what.
+
+How it works, and what it doesn't protect from: [SECURITY.md](SECURITY.md#the-sandbox).
+
+### An address of its own
+
+A sandboxed server normally shares the device's address. It can have **one of its own** instead, so that each server is
+its own machine on your network: its own line in the router's list, the usual ports for every server (all its ports are
+its own), and rules for just that one. You don't need a DMZ or VLANs for it.
+
+In the instance's Settings, under Security, choose **Address: One of its own** and type an address that:
+- is on the device's own network (if the device is `192.168.88.20`, something like `192.168.88.21`);
+- nothing else uses, and the router doesn't hand out by itself: outside its DHCP pool (MikroTik: `/ip pool print`).
+
+Then forward the server's ports to that address on the router, instead of to the device's. In server-only mode the device
+has to allow the address first; the page shows the command to run there. You can allow a whole range at once.
+
+- The device needs a cable: Wi-Fi lets a machine have only one address. On Wi-Fi, the choice says so.
+- The device itself can't connect to the server's address (that's how such addresses work); everything else can.
+  Apogee's console, RCON, players and reachability work as usual.
+- A copy of the instance starts out with the device's address, as two can't share one.
+
+With a VLAN number under **Advanced**, the server is on that VLAN instead: for a network the router keeps apart from
+yours, a DMZ. [DMZ.md](DMZ.md) has the steps, for MikroTik in particular.
 
 ### Limits
 
@@ -337,10 +391,10 @@ Agents update themselves from signed builds: from the GitHub release (the device
 manager (for devices without internet: the PC downloads the release and sends it). Check from the device's
 Settings → Agent updates; the repository releases come from is built into release builds, or set in the app's
 Settings → Updates. The manager reconnects by itself once the new agent is up. Only builds signed with the release key (`server/keys/update.pub`) are
-installed. The new agent must run on the device before it replaces the old one, and if it then fails to start
+installed, and never one older than what's there. The new agent must run on the device before it replaces the old one, and if it then fails to start
 five times within five minutes, the device goes back to the previous agent by itself. Installing the agent once
-with this version of server/install.sh sets this up (it adds two small services: one installs a checked update, one rolls
-back). Making releases: [RELEASING.md](RELEASING.md).
+with this version of server/install.sh sets this up (it adds small services: one installs a checked update, one rolls
+back, and one starts sandboxed servers; an update adds what an earlier version didn't have). Making releases: [RELEASING.md](RELEASING.md).
 
 ## Files and the editor
 

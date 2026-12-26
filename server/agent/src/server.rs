@@ -6,7 +6,8 @@ use crate::games;
 use crate::pty::{self, Pty};
 use crate::state::{now, ServerOptions, State};
 use nix::sys::signal::Signal;
-use satellite_proto::{InstanceSpec, ServerState, ServerStatus};
+use crate::sandbox::Ended;
+use satellite_proto::{InstanceSpec, Isolation, ServerState, ServerStatus};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,9 +35,27 @@ pub struct Server {
     pub status_tx: watch::Sender<ServerStatus>,
 }
 
+/// How a running server gets signals.
+enum Control {
+    /// The process group it leads.
+    Group(u32),
+    /// Through the service that runs its sandbox.
+    Sandbox(std::os::unix::net::UnixStream),
+}
+
+impl Control {
+    fn signal(&self, sig: Signal) {
+        match self {
+            Control::Group(pid) => pty::signal_group(*pid, sig),
+            Control::Sandbox(c) => crate::sandbox::signal(c, sig),
+        }
+    }
+}
+
 struct Inner {
     pty: Option<Arc<Pty>>,
     pid: Option<u32>,
+    control: Option<Arc<Control>>,
     /// The console's size as the manager last showed it. A (re)started server gets this size, so a status line
     /// drawn for the console's width doesn't wrap and repeat.
     size: (u16, u16),
@@ -54,7 +73,7 @@ impl Server {
             id: spec.id.clone(),
             spec: Mutex::new(spec),
             state,
-            inner: Mutex::new(Inner { pty: None, pid: None, size: (160, 48), stop_requested: false, crashes: VecDeque::new(), generation: 0 }),
+            inner: Mutex::new(Inner { pty: None, pid: None, control: None, size: (160, 48), stop_requested: false, crashes: VecDeque::new(), generation: 0 }),
             busy: Arc::new(Mutex::new(None)),
             prep: Mutex::new(None),
             console: Mutex::new(VecDeque::new()),
@@ -192,7 +211,7 @@ impl Server {
         if self.pid().is_some() {
             anyhow::bail!("{} is already running", spec.name);
         }
-        crate::instances::reg().check_ports_free(&self.id, &spec.ports)?;
+        crate::instances::reg().check_ports_free(&spec)?;
         let hold = self.hold("being checked for updates")?;
         let (tx, cancelled) = oneshot::channel();
         *self.prep.lock().unwrap() = Some(tx);
@@ -219,12 +238,12 @@ impl Server {
         Ok(())
     }
 
-    /// Whether it's being updated before a start.
+    /// Whether a start is under way: an update looked for before it, or its sandbox being made.
     pub fn preparing(&self) -> bool {
         self.prep.lock().unwrap().is_some()
     }
 
-    /// Gives up a start that's still looking for updates. Returns whether there was one.
+    /// Gives up a start that's under way. Returns whether there was one.
     fn cancel_start(&self) -> bool {
         self.prep.lock().unwrap().take().map(|tx| tx.send(())).is_some()
     }
@@ -239,7 +258,7 @@ impl Server {
             anyhow::bail!("{} is {w}: it can start when that's done", spec.name);
         }
         // refused before anything runs: two servers can't share a port
-        crate::instances::reg().check_ports_free(&self.id, &spec.ports)?;
+        crate::instances::reg().check_ports_free(&spec)?;
         // the agent runs as root in full-system mode: the server runs as its own user, never root
         let run_as = match (spec.run_as.as_str(), pty::is_root()) {
             ("" | "root", true) => anyhow::bail!("{} has no user to run as (it must not run as root)", spec.name),
@@ -248,37 +267,105 @@ impl Server {
         };
         if let Some(port) = games::port_of(&spec, "game").filter(|_| games::is_rust(&spec.game) && self.pid().is_none()) {
             let dir = std::path::Path::new(&spec.dir);
-            match crate::mods::owner(self).and_then(|ids| crate::mods::as_user(ids, || crate::setup::use_instance_ports(dir, port))) {
+            match crate::mods::owner(self).and_then(|ids| crate::own::as_user(ids, || crate::setup::use_instance_ports(dir, port))) {
                 Ok(Some(l)) => self.note(&l),
                 Ok(None) => {}
                 Err(e) => self.note(&format!("couldn't check that start.sh uses the instance's ports: {e}")),
             }
         }
-        let mut inner = self.inner.lock().unwrap();
-        if inner.pid.is_some() {
+        if self.pid().is_some() || self.preparing() {
             anyhow::bail!("{} is already running", spec.name);
         }
         // with Carbon, when it's installed and on
         let modded = crate::mods::launch_command(&spec);
         let command = modded.as_ref().unwrap_or(&spec.command);
-        let mut cmd = tokio::process::Command::new(&command[0]);
         let ports = games::extra_args(&spec);
-        cmd.args(games::own_args(&command[1..], &ports)).args(ports).current_dir(&spec.dir);
-        for (k, v) in games::port_env(&spec) {
-            cmd.env(k, v);
-        }
+        let args = [&games::own_args(&command[1..], &ports)[..], &ports[..]].concat();
+        let mut env = games::port_env(&spec);
         if let Some(port) = games::rcon_port(&spec) {
             // The game's remote console only listens on this machine, with a password only the agent knows.
-            cmd.env("FERRITE_RCON_IP", "127.0.0.1").env("FERRITE_RCON_PORT", port.to_string()).env("FERRITE_RCON_PASSWORD", self.state.rcon_secret()?);
+            env.extend([("FERRITE_RCON_IP", "127.0.0.1".into()), ("FERRITE_RCON_PORT", port.to_string()), ("FERRITE_RCON_PASSWORD", self.state.rcon_secret()?)].map(|(k, v)| (k.to_string(), v)));
         }
-        let (cols, rows) = inner.size;
+        let (cols, rows) = self.inner.lock().unwrap().size;
+        let modded = modded.is_some();
+        if spec.isolation == Isolation::Sandbox {
+            let command = [&command[..1], &args[..]].concat();
+            let s = crate::sandbox::Start {
+                id: self.id.clone(),
+                dir: std::path::Path::new(&spec.dir).canonicalize()?.to_string_lossy().into(),
+                run_as: spec.run_as.clone(),
+                command: crate::sandbox::command_inside(&command, &spec.dir),
+                env,
+                limits: spec.limits,
+                network: spec.network.clone(),
+            };
+            return self.launch_sandboxed(spec, modded, s, (cols, rows));
+        }
+        let mut cmd = tokio::process::Command::new(&command[0]);
+        cmd.args(args).current_dir(&spec.dir).envs(env);
         // its own cgroup, with its limits (where the device supports them)
         let (cgroup, limits_note) = crate::limits::for_start(&self.id, &spec.limits);
         let (p, mut child) = pty::spawn(cmd, cols, rows, run_as.as_ref(), cgroup).map_err(|e| anyhow::anyhow!("couldn't start {:?} in {}: {e}", spec.command, spec.dir))?;
-        let p = Arc::new(p);
         let pid = child.id().unwrap_or(0);
+        let ended = async move {
+            match child.wait().await {
+                Ok(s) => Ended { code: s.code(), signal: std::os::unix::process::ExitStatusExt::signal(&s), note: None },
+                Err(e) => Ended { note: Some(format!("lost track of it: {e}")), ..Default::default() },
+            }
+        };
+        self.launched(&spec, modded, p, (pid, Control::Group(pid)), ended, limits_note);
+        Ok(())
+    }
+
+    /// Has the root service start it in a sandbox. That can take seconds (its network, a slow disk), so it goes on in
+    /// the background: the state is Starting, without a pid.
+    fn launch_sandboxed(self: &Arc<Self>, spec: InstanceSpec, modded: bool, s: crate::sandbox::Start, (cols, rows): (u16, u16)) -> anyhow::Result<()> {
+        let hold = self.hold("starting")?;
+        let (tx, cancelled) = oneshot::channel();
+        *self.prep.lock().unwrap() = Some(tx);
+        self.set_state(ServerState::Starting, None, None);
+        let me = self.clone();
+        tokio::spawn(async move {
+            let start = async {
+                let (p, tty) = pty::open(cols, rows)?;
+                let running = tokio::task::spawn_blocking(move || crate::sandbox::start(s, tty)).await??;
+                let control = running.control()?;
+                Ok::<_, anyhow::Error>((p, running, control))
+            };
+            let r = tokio::select! {
+                r = start => Some(r),
+                // (given up: when it does start after this, its connection is gone and the service stops it)
+                _ = cancelled => None,
+            };
+            drop(hold);
+            let given_up = me.prep.lock().unwrap().take().is_none();
+            match r {
+                Some(Ok((p, running, control))) if !given_up => {
+                    let pid = running.pid;
+                    let ended = running.ended();
+                    me.launched(&spec, modded, p, (pid, Control::Sandbox(control)), async move { ended.await.unwrap_or_default() }, None);
+                }
+                Some(Err(e)) => {
+                    me.note(&format!("couldn't start: {e}"));
+                    me.set_state(ServerState::Stopped, None, Some(format!("couldn't start: {e}")));
+                    crate::alerts::raise("not_back", Some(&me.id), &format!("{} didn't start: {e}", me.name()));
+                }
+                _ => {
+                    me.note("not started: stopped while its sandbox was made");
+                    me.set_state(ServerState::Stopped, None, Some("stopped before it started".into()));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// It runs: keeps its console and its state, until `ended`.
+    fn launched(self: &Arc<Self>, spec: &InstanceSpec, modded: bool, p: Pty, (pid, control): (u32, Control), ended: impl std::future::Future<Output = Ended> + Send + 'static, limits_note: Option<String>) {
+        let p = Arc::new(p);
+        let mut inner = self.inner.lock().unwrap();
         inner.pty = Some(p.clone());
         inner.pid = Some(pid);
+        inner.control = Some(Arc::new(control));
         inner.stop_requested = false;
         inner.generation += 1;
         let gen = inner.generation;
@@ -287,8 +374,14 @@ impl Server {
         let ready_now = ready_line.is_none();
         self.set_state(if ready_now { ServerState::Running } else { ServerState::Starting }, Some(pid), None);
         let ports = spec.ports.iter().map(|p| format!("{} {}", p.name, p.port)).collect::<Vec<_>>().join(", ");
-        self.note(&format!("started {}{} (pid {pid}){}", spec.name, if modded.is_some() { " with Carbon" } else { "" }, if ports.is_empty() { String::new() } else { format!(", ports: {ports}") }));
-        if let Some(l) = limits_note.or_else(|| crate::limits::groups().and(crate::limits::describe(&spec.limits))) {
+        let place = match (spec.isolation, spec.network.address.as_str()) {
+            (Isolation::Process, _) => String::new(),
+            (_, "") => " in a sandbox".into(),
+            (_, a) => format!(" in a sandbox at {a}"),
+        };
+        self.note(&format!("started {}{}{place} (pid {pid}){}", spec.name, if modded { " with Carbon" } else { "" }, if ports.is_empty() { String::new() } else { format!(", ports: {ports}") }));
+        let limited = spec.isolation == Isolation::Sandbox || crate::limits::groups().is_some();
+        if let Some(l) = limits_note.or_else(|| crate::limits::describe(&spec.limits).filter(|_| limited)) {
             self.note(&l);
         }
 
@@ -328,16 +421,14 @@ impl Server {
         // exit watcher
         let me = self.clone();
         tokio::spawn(async move {
-            let status = child.wait().await;
-            let desc = match &status {
-                Ok(s) => match (s.code(), std::os::unix::process::ExitStatusExt::signal(s)) {
-                    (Some(c), _) => format!("exit code {c}"),
-                    (None, Some(sig)) => format!("killed by signal {sig}"),
-                    _ => "exited".into(),
-                },
-                Err(e) => format!("lost track of it: {e}"),
+            let end = ended.await;
+            let desc = match &end {
+                Ended { note: Some(n), .. } => n.clone(),
+                Ended { code: Some(c), .. } => format!("exit code {c}"),
+                Ended { signal: Some(sig), .. } => format!("killed by signal {sig}"),
+                _ => "exited".into(),
             };
-            let clean = matches!(&status, Ok(s) if s.success());
+            let clean = end.code == Some(0) && end.note.is_none();
             let (requested, crashes) = {
                 let mut i = me.inner.lock().unwrap();
                 if i.generation != gen {
@@ -345,6 +436,7 @@ impl Server {
                 }
                 i.pty = None;
                 i.pid = None;
+                i.control = None;
                 let t = now();
                 if !i.stop_requested && !clean {
                     i.crashes.push_back(t);
@@ -380,7 +472,6 @@ impl Server {
             }
         });
         self.state.audit(&format!("instance {}", self.id), "started");
-        Ok(())
     }
 
     /// Asks the server to stop (SIGTERM to its process group: Rust saves and quits), and kills it if it hasn't
@@ -389,22 +480,26 @@ impl Server {
         if self.cancel_start() {
             return Ok(());
         }
-        let pid = {
+        let (pid, gen, control) = {
             let mut i = self.inner.lock().unwrap();
-            let Some(pid) = i.pid else { anyhow::bail!("{} isn't running", self.name()) };
+            let (Some(pid), Some(control)) = (i.pid, i.control.clone()) else { anyhow::bail!("{} isn't running", self.name()) };
             i.stop_requested = true;
-            pid
+            (pid, i.generation, control)
         };
         self.set_state(ServerState::Stopping, Some(pid), None);
         self.note("stopping (saving first)");
-        pty::signal_group(pid, Signal::SIGTERM);
+        control.signal(Signal::SIGTERM);
         let me = self.clone();
         let timeout = STOP_TIMEOUT_SECS;
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(timeout)).await;
-            if me.inner.lock().unwrap().pid == Some(pid) {
+            let still = {
+                let i = me.inner.lock().unwrap();
+                i.generation == gen && i.pid.is_some()
+            };
+            if still {
                 me.note(&format!("still running after {timeout} s: killing it"));
-                pty::signal_group(pid, Signal::SIGKILL);
+                control.signal(Signal::SIGKILL);
             }
         });
         Ok(())
@@ -415,11 +510,11 @@ impl Server {
             return Ok(());
         }
         let mut i = self.inner.lock().unwrap();
-        let Some(pid) = i.pid else { anyhow::bail!("{} isn't running", self.name()) };
+        let Some(control) = i.control.clone() else { anyhow::bail!("{} isn't running", self.name()) };
         i.stop_requested = true;
         drop(i);
         self.note("killed (not saved)");
-        pty::signal_group(pid, Signal::SIGKILL);
+        control.signal(Signal::SIGKILL);
         Ok(())
     }
 

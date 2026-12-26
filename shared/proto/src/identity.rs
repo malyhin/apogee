@@ -38,7 +38,6 @@ impl Identity {
             let cert = params.self_signed(&kp)?;
             write_private(&key, kp.serialize_pem().as_bytes())?;
             std::fs::write(&crt, cert.pem())?;
-            give_to_dir_owner(dir, &[&key, &crt]);
         }
         let cert = CertificateDer::from_pem_file(&crt).with_context(|| format!("reading {}", crt.display()))?;
         let key = PrivateKeyDer::from_pem_file(&key).with_context(|| format!("reading {}", key.display()))?;
@@ -47,47 +46,25 @@ impl Identity {
     }
 }
 
-/// Writes a file only its owner can read (mode 0600 on Unix).
+/// Writes a file only its owner can read (mode 0600 on Unix), in one step. It's written beside it first, under a name
+/// nobody can guess: a file or link waiting there would otherwise be written through.
 pub fn write_private(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let tmp = path.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let r = (|| {
+        let mut f = o.open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    #[cfg(not(unix))]
-    {
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, data)?;
-        std::fs::rename(&tmp, path)?;
-    }
-    Ok(())
-}
-
-/// When running as root (e.g. `sudo satellite-agent status`), files created in a folder owned by another user go
-/// to that user, so the service (running as them) can still read them.
-pub fn give_to_dir_owner(dir: &Path, files: &[&Path]) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(md) = std::fs::metadata(dir) {
-            if unsafe { libc_geteuid() } == 0 {
-                for f in files {
-                    let _ = std::os::unix::fs::chown(f, Some(md.uid()), Some(md.gid()));
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (dir, files);
-}
-
-#[cfg(unix)]
-extern "C" {
-    #[link_name = "geteuid"]
-    fn libc_geteuid() -> u32;
+    r.with_context(|| format!("writing {}", path.display()))
 }

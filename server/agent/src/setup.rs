@@ -1,6 +1,10 @@
 //! First-time setup, driven from a manager after pairing: choose the access mode, install a server package, and
 //! write the agent's settings. Afterwards the agent restarts in the chosen mode, and setup is closed: re-opening it
 //! needs `sudo satellite-agent reset-setup` on the device.
+//!
+//! Full-system mode also needs the device's own say-so: `sudo satellite-agent allow-full`, which counts for one setup
+//! within 15 minutes. So nobody gets root over the network with a pairing code and an account alone. Until setup is
+//! finished the agent is root, so what a manager can do then is limited to what setup needs (see conn.rs).
 
 use crate::state::State;
 use satellite_proto::{JobEvent, Mode, Setup, UserInfo};
@@ -105,16 +109,45 @@ pub(crate) fn owner_ids(user: &str) -> anyhow::Result<(u32, u32)> {
     Ok((u.uid.as_raw(), u.gid.as_raw()))
 }
 
-pub(crate) fn chown_tree(p: &Path, uid: u32, gid: u32) {
-    let _ = std::os::unix::fs::lchown(p, Some(uid), Some(gid));
-    if let Ok(md) = std::fs::symlink_metadata(p) {
-        if md.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                for e in rd.flatten() {
-                    chown_tree(&e.path(), uid, gid);
-                }
-            }
-        }
+/* ---------------- full-system mode: allowed on the device ---------------- */
+
+const ALLOW_FULL_SECS: u64 = 15 * 60;
+
+fn allow_file(state_dir: &Path) -> PathBuf {
+    crate::update::system_dir(state_dir).join("full-allowed")
+}
+
+/// `sudo satellite-agent allow-full`: the next setup, within 15 minutes, may choose full-system mode.
+pub fn allow_full(state_dir: &Path) -> anyhow::Result<()> {
+    if !crate::pty::is_root() {
+        anyhow::bail!("run it with sudo");
+    }
+    let f = allow_file(state_dir);
+    std::fs::create_dir_all(f.parent().unwrap_or(Path::new("/")))?;
+    satellite_proto::identity::write_private(&f, crate::state::now().to_string().as_bytes())
+}
+
+/// Whether full-system mode was allowed on the device, and still is.
+pub fn full_allowed(state_dir: &Path) -> bool {
+    let when: Option<u64> = std::fs::read_to_string(allow_file(state_dir)).ok().and_then(|t| t.trim().parse().ok());
+    let now = crate::state::now();
+    when.is_some_and(|w| w <= now && now - w < ALLOW_FULL_SECS)
+}
+
+/// Whether setup may put things here: a new place, or one of an ordinary user's, and nothing hidden (settings like
+/// .ssh). `p` is a real path; what it ends in may not exist yet.
+pub fn place_for_setup(p: &Path) -> anyhow::Result<()> {
+    const SYSTEM: [&str; 15] = ["bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "proc", "root", "run", "sbin", "sys", "tmp", "usr", "var"];
+    let names: Vec<String> = p.components().skip(1).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if names.is_empty() || SYSTEM.contains(&names[0].as_str()) || names.iter().any(|n| n.starts_with('.')) {
+        anyhow::bail!("{} can't be used during setup: choose a folder in the server's user's home, or a new one in /srv", p.display());
+    }
+    let there = p.ancestors().find(|a| a.exists()).unwrap_or(Path::new("/"));
+    match crate::own::owner_of(there) {
+        Some((uid, _)) if !list_users().iter().any(|u| u.uid == uid) => anyhow::bail!("{} belongs to a system account", there.display()),
+        // root's: only something new in it
+        None if there == p => anyhow::bail!("{} is there already, and belongs to root", p.display()),
+        _ => Ok(()),
     }
 }
 
@@ -126,8 +159,11 @@ pub async fn install_package(archive: PathBuf, dest_parent: PathBuf, user: Strin
     }
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
     line(format!("Checking {}", archive.display()));
+    let whose = Some((uid, gid));
+    // opened here: the server's user, who unpacks it, may not reach it
+    let open = || crate::own::as_owner(archive.parent().unwrap_or(Path::new("/")), || std::fs::File::open(&archive));
     // the folder the archive unpacks into (its first entry)
-    let list = tokio::process::Command::new("tar").arg("-tzf").arg(&archive).output().await?;
+    let list = tokio::process::Command::new("tar").args(["-t", "-z", "-f", "-"]).stdin(open()?).output().await?;
     if !list.status.success() {
         anyhow::bail!("not a readable .tar.gz: {}", String::from_utf8_lossy(&list.stderr).trim());
     }
@@ -138,22 +174,23 @@ pub async fn install_package(archive: PathBuf, dest_parent: PathBuf, user: Strin
         anyhow::bail!("the archive has unsafe paths");
     }
     let dest = dest_parent.join(name.as_deref().unwrap_or(&top));
-    if name.is_some() && dest.exists() {
+    let there = std::fs::symlink_metadata(&dest).is_ok();
+    if name.is_some() && there {
         anyhow::bail!("{} already exists: choose another name", dest.display());
     }
     line(format!("{total} files, unpacking into {}", dest.display()));
-    std::fs::create_dir_all(&dest_parent)?;
-    let _ = std::os::unix::fs::chown(&dest_parent, Some(uid), Some(gid));
-    // with a name of its own: unpacked next to it first, then renamed
-    let unpack_into = if name.is_some() { dest_parent.join(format!(".satellite-unpack-{}", crate::state::now())) } else { dest_parent.clone() };
-    std::fs::create_dir_all(&unpack_into)?;
+    crate::own::folder_for(&dest_parent, (uid, gid))?;
+    // a new one is unpacked next to its place first, into a folder made for the server's user, and then renamed;
+    // over one that's there, straight into it. Either way that user does it, not root.
+    let unpack_into = if there { dest_parent.clone() } else { dest_parent.join(format!(".satellite-unpack-{:08x}", rand::random::<u32>())) };
+    crate::own::make_dirs(&unpack_into, whose)?;
 
-    let mut child = tokio::process::Command::new("tar")
-        .arg("-xzvf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpack_into)
-        .arg("--no-same-owner")
+    let mut cmd = tokio::process::Command::new("tar");
+    crate::own::command_as(&mut cmd, whose);
+    let mut child = cmd
+        .args(["-x", "-z", "-v", "-f", "-", "--no-same-owner"])
+        .stdin(open()?)
+        .current_dir(&unpack_into)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
@@ -173,24 +210,23 @@ pub async fn install_package(archive: PathBuf, dest_parent: PathBuf, user: Strin
     }
     let st = child.wait_with_output().await?;
     if !st.status.success() {
-        if unpack_into != dest_parent {
-            let _ = std::fs::remove_dir_all(&unpack_into);
+        if !there {
+            let _ = crate::files::remove_tree(&unpack_into);
         }
         anyhow::bail!("unpacking failed: {}", String::from_utf8_lossy(&st.stderr).lines().last().unwrap_or(""));
     }
-    if unpack_into != dest_parent {
-        std::fs::rename(unpack_into.join(&top), &dest)?;
-        let _ = std::fs::remove_dir_all(&unpack_into);
+    if !there {
+        let moved = crate::own::rename(&unpack_into.join(&top), &dest);
+        let _ = crate::files::remove_tree(&unpack_into);
+        moved?;
     }
-    line(format!("Unpacked {n} files; giving them to {user}"));
-    let d2 = dest.clone();
-    tokio::task::spawn_blocking(move || chown_tree(&d2, uid, gid)).await?;
+    line(format!("Unpacked {n} files, as {user}"));
     if delete_archive {
-        let _ = std::fs::remove_file(&archive);
+        let _ = crate::files::remove_tree(&archive);
         line("Removed the uploaded archive".into());
     }
-    let start = dest.join("start.sh");
-    Ok(serde_json::json!({ "dir": dest, "has_start_sh": start.exists(), "maps": find_maps(&dest) }))
+    let (has_start, maps) = crate::own::as_user((uid, gid), || (dest.join("start.sh").exists(), find_maps(&dest)));
+    Ok(serde_json::json!({ "dir": dest, "has_start_sh": has_start, "maps": maps }))
 }
 
 // ---------------- the official Rust server on x86-64 (SteamCMD) ----------------
@@ -270,25 +306,23 @@ pub fn use_instance_ports(dir: &Path, port: u16) -> anyhow::Result<Option<String
 }
 
 /// Writes start.sh and server.env next to RustDedicated, unless they're already there. Returns whether
-/// start.sh exists afterwards.
+/// start.sh exists afterwards. Done as the server's user.
 pub fn prepare_native_rust(dir: &Path, uid: u32, gid: u32) -> anyhow::Result<bool> {
-    use std::os::unix::fs::PermissionsExt;
-    if !is_native_rust(dir) {
-        return Ok(dir.join("start.sh").exists());
-    }
-    let start = dir.join("start.sh");
-    if !start.exists() {
-        std::fs::write(&start, RUST_START_SH)?;
-        std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o755))?;
-        let _ = std::os::unix::fs::chown(&start, Some(uid), Some(gid));
-    }
-    let env = dir.join("server.env");
-    if !env.exists() {
-        std::fs::write(&env, rust_server_env())?;
-        let _ = std::os::unix::fs::chown(&env, Some(uid), Some(gid));
-    }
-    let _ = std::fs::set_permissions(dir.join("RustDedicated"), std::fs::Permissions::from_mode(0o755));
-    Ok(true)
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let new = |name: &str, mode: u32, text: &str| match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(dir.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        f => f?.write_all(text.as_bytes()),
+    };
+    crate::own::as_user((uid, gid), || {
+        if !is_native_rust(dir) {
+            return Ok(dir.join("start.sh").exists());
+        }
+        new("start.sh", 0o755, RUST_START_SH)?;
+        new("server.env", 0o644, &rust_server_env())?;
+        let _ = std::fs::set_permissions(dir.join("RustDedicated"), std::fs::Permissions::from_mode(0o755));
+        Ok(true)
+    })
 }
 
 /// The 32-bit C runtime SteamCMD needs on x86-64.
@@ -377,8 +411,7 @@ pub async fn install_rust_server(dir: PathBuf, user: String, branch: String, emi
     let steam = crate::steam::prepare(&user, &emit).await?;
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
     // the game: about 10 GB the first time; later runs only fetch updates
-    std::fs::create_dir_all(&dir)?;
-    let _ = std::os::unix::fs::chown(&dir, Some(steam.uid), Some(steam.gid));
+    crate::own::folder_for(&dir, (steam.uid, steam.gid))?;
     let from = if branch.is_empty() || branch == "public" { String::new() } else { format!(" ({branch} branch)") };
     line(format!("Downloading the Rust server{from} into {} (about 10 GB the first time)", dir.display()));
     crate::steam::app_update(&steam, &dir, &branch, &emit).await?;
@@ -411,6 +444,9 @@ pub fn apply(setup: &Setup, config_path: &Path, listen: &str, state: &State) -> 
     if !nix::unistd::geteuid().is_root() {
         anyhow::bail!("setup needs the agent to run as root (install it with install.sh)");
     }
+    if setup.mode == Mode::Full && !full_allowed(&state.dir) {
+        anyhow::bail!("full-system mode has to be allowed on the device itself first. There, run:  sudo -k satellite-agent allow-full   (it counts for 15 minutes)");
+    }
     let agent_user = match setup.mode {
         Mode::Full => "root".to_string(),
         Mode::Server => match &setup.server {
@@ -419,10 +455,9 @@ pub fn apply(setup: &Setup, config_path: &Path, listen: &str, state: &State) -> 
         },
     };
     if let Some(s) = &setup.server {
-        if s.run_as == "root" {
+        if s.run_as == "root" || owner_ids(&s.run_as)?.0 == 0 {
             anyhow::bail!("the game server must not run as root");
         }
-        owner_ids(&s.run_as)?;
         if !Path::new(&s.dir).is_dir() {
             anyhow::bail!("no folder {}", s.dir);
         }
@@ -453,31 +488,73 @@ pub fn apply(setup: &Setup, config_path: &Path, listen: &str, state: &State) -> 
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o640))?;
     std::os::unix::fs::chown(config_path, Some(0), Some(gid))?;
-    chown_tree(&state.dir, uid, gid);
+    // (while the state folder is still root's)
+    state.audit("setup", &format!("finished: mode {:?}, agent runs as {agent_user}", setup.mode));
+    let _ = std::fs::remove_file(allow_file(&state.dir));
+    crate::own::chown_tree(&state.dir.canonicalize()?, (uid, gid), false)?;
     if Path::new(UNIT_PATH).exists() {
         let exe = std::env::current_exe()?;
         std::fs::write(UNIT_PATH, unit_text(&exe, config_path, &agent_user, Some(setup.mode)))?;
-        let _ = std::process::Command::new("systemctl").arg("daemon-reload").status();
+        // the services that work for the agent know whom they work for
+        crate::update::install_units(&exe, config_path, &state.dir)?;
     }
-    state.audit("setup", &format!("finished: mode {:?}, agent runs as {agent_user}", setup.mode));
+    Ok(())
+}
+
+/// Makes a state folder that was someone else's root's again: a fresh copy, so nothing they still have open or left
+/// in it (links, say) is part of it.
+fn take_back(dir: &Path) -> anyhow::Result<()> {
+    if crate::own::owner_of(&dir.canonicalize()?).is_none() {
+        return Ok(());
+    }
+    let dir = dir.canonicalize()?;
+    let tag = format!("{:08x}", rand::random::<u32>());
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (new, old) = (dir.with_file_name(format!("{name}.new-{tag}")), dir.with_file_name(format!("{name}.old-{tag}")));
+    let whose = crate::own::owner_of(&dir);
+    crate::own::make_dirs(&new, None)?;
+    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    let r = crate::fileops::copy_into(&dir, &new, (whose, None), &mut |_| {}, &std::sync::atomic::AtomicBool::new(false)).and_then(|_| crate::own::chown_tree(&new, (0, 0), true));
+    if let Err(e) = r {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(e);
+    }
+    std::fs::rename(&dir, &old)?;
+    std::fs::rename(&new, &dir)?;
+    let _ = std::fs::remove_dir_all(&old);
     Ok(())
 }
 
 /// `sudo satellite-agent reset-setup`: back to waiting for setup (the agent runs as root again).
-pub fn reset(config_path: &Path, listen: &str, state: &State) -> anyhow::Result<()> {
+///
+/// Coming from server-only mode, the server's user had the state folder until now, and with it the list of paired
+/// managers and the account: they could have added their own. So those start again. Returns whether they did.
+pub fn reset(config_path: &Path, listen: &str, state: &State) -> anyhow::Result<bool> {
     if !nix::unistd::geteuid().is_root() {
         anyhow::bail!("run it with sudo");
     }
+    let unit = Path::new(UNIT_PATH).exists();
+    if unit {
+        // it saves and stops its servers first
+        let _ = std::process::Command::new("systemctl").args(["stop", "satellite-agent"]).status();
+    }
+    let whose = crate::own::owner_of(&state.dir.canonicalize()?);
+    if let Some((uid, _)) = whose {
+        take_back(&state.dir)?;
+        state.forget_managers()?;
+        state.reset_users()?;
+        let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?.map(|u| u.name).unwrap_or_default();
+        crate::instances::only_as(&state.dir, &user)?;
+    }
     std::fs::write(config_path, config_text(listen, &state.dir, None))?;
-    chown_tree(&state.dir, 0, 0);
-    if Path::new(UNIT_PATH).exists() {
+    state.audit("local", "setup reset");
+    if unit {
         let exe = std::env::current_exe()?;
         std::fs::write(UNIT_PATH, unit_text(&exe, config_path, "root", None))?;
-        let _ = std::process::Command::new("systemctl").arg("daemon-reload").status();
-        let _ = std::process::Command::new("systemctl").args(["restart", "satellite-agent"]).status();
+        crate::update::install_units(&exe, config_path, &state.dir)?;
+        let _ = std::process::Command::new("systemctl").args(["start", "satellite-agent"]).status();
     }
-    state.audit("local", "setup reset");
-    Ok(())
+    Ok(whose.is_some())
 }
 
 #[cfg(test)]
@@ -502,6 +579,41 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the child is still running");
+    }
+
+    /// The gate to full-system mode (needs root, as setup does).
+    #[test]
+    fn full_mode_needs_the_device() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("sat-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = State::open(&d.join("state")).unwrap();
+        let setup = Setup { mode: Mode::Full, name: None, shell_user: None, server: None };
+        let go = || apply(&setup, &d.join("etc/agent.toml"), "0.0.0.0:1", &state);
+        assert!(!full_allowed(&state.dir) && go().is_err());
+        if crate::pty::is_root() {
+            assert!(go().unwrap_err().to_string().contains("allow-full"));
+            allow_full(&state.dir).unwrap();
+            assert!(full_allowed(&state.dir));
+            go().unwrap();
+            assert!(std::fs::read_to_string(d.join("etc/agent.toml")).unwrap().contains("mode = \"full\""));
+            assert!(!full_allowed(&state.dir) && go().is_err(), "good for one setup");
+            // too old, or from the future
+            for t in [crate::state::now() - ALLOW_FULL_SECS, crate::state::now() + 60] {
+                std::fs::write(allow_file(&state.dir), t.to_string()).unwrap();
+                assert!(!full_allowed(&state.dir));
+            }
+        } else {
+            assert!(allow_full(&state.dir).is_err());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn setup_keeps_to_new_places() {
+        for bad in ["/", "/etc/cron.d", "/root/x", "/usr/local/bin", "/var/spool/cron", "/srv/.x", "/home/me/.ssh", "/srv"] {
+            assert!(place_for_setup(Path::new(bad)).is_err(), "{bad}");
+        }
+        assert!(place_for_setup(Path::new("/srv-new/rust")).is_ok());
     }
 
     #[test]

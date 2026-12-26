@@ -10,7 +10,7 @@ are sent as `{"op": "...", ...}` requests over the existing connection (the CLI 
 
 **Feature check.** `info.features` lists what the device can do: `limits`, `history`, `identity`,
 `agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`,
-`install_branch`, `update_on_start`, `mods`. A
+`install_branch`, `update_on_start`, `mods`, `allow_full`, `sandbox`. A
 manager offers only what's listed, so a newer manager works with an older agent (and says "update the agent").
 
 ## Agent updates
@@ -149,6 +149,24 @@ the SHA-256 GitHub gives. The answers name the `framework` so that others can be
 | `list_plugins {instance}` | `{plugins: [{file, name, title, author, version, description, on, size, modified_unix, path, config, previous, state, …}], live}`. `config`: its settings file, if there. `previous`: the version it can go back to. With `live` (the server answered), a plugin that's on has a `state`: loaded (with `hook_ms`, `memory`, `exceptions`, `uptime_secs`), failed (with `errors: [{message, line, code}]`, and `old_runs` if the version before still runs), unloaded or waiting. |
 | `add_plugins {instance, from}` | `from`: a folder in `<instance>/.apogee-plugins/`, made with `make_dir` and filled with uploads; it's deleted after. `{added: [{file, title, version, from, off}], refused: [{file, why}]}`; `from` is the version it replaced, `off` that it's switched off. |
 | `plugin_action {instance, file, action}` | `action`: reload, on, off, previous (`{version}`), remove (`{items}`, to undo it with `rename`). |
+
+## Sandboxes, and allowing full mode
+
+An instance's spec has `isolation`: `"process"` (also when it's left out) or `"sandbox"`; and for a sandbox `network`:
+`{address, gateway, vlan}`, all empty or 0 for the device's own address. `address` is an IPv4 address, with `/24` or so for
+a VLAN with another size. They change with `update_instance` while the instance is stopped. `setup_apply`'s server has
+`isolation` too. `copy_instance` keeps `isolation` and clears `network`; `peer_receive` takes the spec's `isolation`, and
+is refused when the receiving device can't make a sandbox.
+
+| Op | Answer |
+|---|---|
+| `sandbox_support` | `{ready, why, own_address: {ready, why, device, address, prefix, gateway, allowed}}`. `why`: what's missing, to show as it is. `device`, `address`, `prefix`, `gateway`: the device's own network. `allowed`: `[{from, to, vlan}]`, which addresses root has allowed; null: any (full mode). |
+
+A sandboxed instance is `starting` without a `pid` while its sandbox is made; if that fails it's `stopped`, with the reason
+in `last_exit`.
+
+`setup_apply` with mode `full` is refused until `sudo satellite-agent allow-full` was run on the device;
+`info.full_allowed` says whether it was (it counts for 15 minutes, for one setup).
 
 ## Diagnostics
 

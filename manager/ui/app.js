@@ -636,7 +636,7 @@ function renderScope(fp) {
   if (x) $('.crumb-name', c.root).textContent = $('.crumb-name', c.root).title = x.name;
   const meta = $('.scope-meta', c.root);
   meta.innerHTML = x
-    ? `<span class="mono small muted" title="Identity: also the name of its folder">${esc(x.id)}</span><span class="pill">${esc(gameLabel(x.game))}</span>${x.game === 'rust' && has(c, 'game_update') ? `<span class="pill" title="The branch on Steam it gets the game from">${esc(x.branch || 'public')}</span>` : ''}<span class="muted small"><span class="dot ${instState(c, x.id)}" style="display:inline-block;margin-right:6px"></span>${stateLabel[instState(c, x.id)]}</span>`
+    ? `<span class="mono small muted" title="Identity: also the name of its folder">${esc(x.id)}</span><span class="pill">${esc(gameLabel(x.game))}</span>${x.game === 'rust' && has(c, 'game_update') ? `<span class="pill" title="The branch on Steam it gets the game from">${esc(x.branch || 'public')}</span>` : ''}${x.isolation === 'sandbox' ? `<span class="pill" title="It reaches its own folder and the internet, nothing else">Sandbox${x.network?.address ? ` · ${esc(x.network.address.split('/')[0])}` : ''}</span>` : ''}<span class="muted small"><span class="dot ${instState(c, x.id)}" style="display:inline-block;margin-right:6px"></span>${stateLabel[instState(c, x.id)]}</span>`
     : `<span class="pill ${full ? 'full' : ''}">${full ? 'Full system' : 'Server only'}</span><span class="muted small">${esc(i.os)} · ${esc(i.arch)}</span>`;
   renderHeaderDesc(fp);
   const unseen = !x && has(c, 'alerts') ? unseenAlerts(fp) : 0;
@@ -1163,11 +1163,39 @@ const STEPS = ['Welcome', 'Access', 'Game server', 'This device', 'Finish'];
 /** ARM devices run Rust through the Ferrite package; x86-64 ones run the official server, installed with SteamCMD. */
 const isArm = (info) => /^(aarch64|arm)/i.test(info.arch || '');
 
+/** A command to run on the device itself, with a button that copies it (wire it with wireCommands). */
+const deviceCommand = (cmd) => `<div class="row" style="flex-wrap:nowrap;margin:8px 0"><input type="text" class="mono" data-cmd readonly value="${esc(cmd)}"><button class="btn" data-copy-cmd>Copy</button></div>`;
+function wireCommands(el) {
+  $$('[data-copy-cmd]', el).forEach((b) => (b.onclick = async () => {
+    const input = b.parentElement.querySelector('[data-cmd]');
+    input.select();
+    try { await navigator.clipboard.writeText(input.value); b.textContent = 'Copied'; } catch (_) { b.textContent = 'Press Ctrl+C'; }
+    setTimeout(() => (b.textContent = 'Copy'), 2000);
+  }));
+}
+
 function wizard(fp) {
   const c = S.conn[fp];
   const w = (c.wiz = c.wiz || { arm: isArm(c.info), step: 0, mode: null, kind: null, autostart: true, crash: true, name: c.info.words, users: null, pkg: null, installed: null });
   const el = document.createElement('div');
   el.className = 'page';
+  // full-system mode waits for the device's own say-so: looked for while the last step is shown
+  const watchAllowed = async () => {
+    const box = $('.allow-state', el), next = $('[data-next]', el);
+    if (!box) return;
+    let was = null;
+    while (was === null || document.body.contains(box)) {
+      let ok = false;
+      try { ok = !!(await req(fp, { op: 'info' }, true)).full_allowed; } catch (_) {}
+      if (ok !== was && next.textContent === 'Finish setup') {
+        next.disabled = !ok;
+        box.className = `small allow-state ${ok ? '' : 'muted'}`;
+        box.textContent = ok ? 'Allowed on the device. You can finish the setup.' : 'Waiting for the command to be run on the device…';
+      }
+      was = ok;
+      await sleep(2000);
+    }
+  };
   const render = async () => {
     if (!w.users) {
       try { w.users = await req(fp, { op: 'list_users' }, true); } catch (_) { w.users = []; }
@@ -1210,7 +1238,8 @@ function wizard(fp) {
         <div class="options">
           <button class="option ${w.mode === 'server' ? 'on' : ''}" data-mode="server"><b>Server only</b><span>The game server, its console and its folder. The agent runs as the server's user, without any way to gain more rights.</span></button>
           <button class="option ${w.mode === 'full' ? 'on' : ''}" data-mode="full"><b>Full system</b><span>Also files anywhere, system terminals, and restarting or shutting down the device. The agent runs as root.</span></button>
-        </div>`;
+        </div>
+        ${w.mode === 'full' && has(c, 'allow_full') ? '<p class="muted small">The last step asks for a command on the device itself, with its sudo password, once: nobody can get this much access from a manager alone.</p>' : ''}`;
       $$('[data-mode]', body).forEach((b) => (b.onclick = () => { w.mode = b.dataset.mode; if (w.mode === 'server' && w.kind === 'none') w.kind = null; render(); }));
     } else if (w.step === 2) {
       const arm = isArm(i);
@@ -1228,7 +1257,7 @@ function wizard(fp) {
         <div class="kind-form"></div>`;
       $$('[data-kind]', body).forEach((b) => (b.onclick = () => { if (!b.disabled) { w.kind = b.dataset.kind; render(); } }));
       const f = $('.kind-form', body);
-      const common = `<div class="toggles" style="margin-top:16px"><label class="switch"><input type="checkbox" class="w-auto" ${w.autostart ? 'checked' : ''}> Start the server when the device starts</label><label class="switch"><input type="checkbox" class="w-crash" ${w.crash ? 'checked' : ''}> Restart it after a crash</label></div>`;
+      const common = `<div class="toggles" style="margin-top:16px"><label class="switch"><input type="checkbox" class="w-auto" ${w.autostart ? 'checked' : ''}> Start the server when the device starts</label><label class="switch"><input type="checkbox" class="w-crash" ${w.crash ? 'checked' : ''}> Restart it after a crash</label></div>${has(c, 'sandbox') ? '<label class="field">Security</label><div class="w-iso"></div>' : ''}`;
       if (w.kind === 'install') {
         f.innerHTML = `<div class="card">
           ${w.installed ? `<p style="margin:0"><b>Installed</b> in <span class="mono small">${esc(w.installed.dir)}</span>${w.installed.maps?.length ? ` · map ${esc(w.installed.maps.map((m) => `${m.identity} (size ${m.size}, seed ${m.seed})`).join(', '))}` : ' · <span class="muted">no map in the package: add one before starting</span>'}</p>`
@@ -1265,6 +1294,10 @@ function wizard(fp) {
           <label class="field">Command, from that folder</label><input type="text" class="w-cmd" value="${esc(w.cmd || '')}" placeholder="./run.sh --port 27015">
           <label class="field">A line it prints once it's ready (optional)</label><input type="text" class="w-ready" value="${esc(w.ready || '')}" placeholder="Server started">${common}</div>`;
       }
+      const isoBox = $('.w-iso', f);
+      w.iso = isoBox ? isolationEditor(isoBox, { fp, value: w.isolation && { isolation: w.isolation }, user: () => w.runAs, network: false, onChange: () => { if (w.iso?.bad() === null) w.isolation = w.iso.get().isolation; } }) : null;
+      const us = $('.w-user', f);
+      if (us && w.iso) us.onchange = () => { w.runAs = us.value; w.iso.render(); };
     } else if (w.step === 3) {
       body.innerHTML = `<h2>This device</h2>
         <label class="field">Name shown in the manager</label><input type="text" class="w-name" value="${esc(w.name)}">
@@ -1276,10 +1309,16 @@ function wizard(fp) {
           <dt>Name</dt><dd>${esc(w.name)}</dd>
           <dt>Access</dt><dd>${w.mode === 'full' ? 'Full system' : 'Server only'}</dd>
           <dt>Game server</dt><dd>${esc(srv)}</dd>
-          ${w.kind !== 'none' ? `<dt>Runs as</dt><dd>${esc(w.runAs)}</dd><dt>Starts with the device</dt><dd>${w.autostart ? 'yes' : 'no'}</dd><dt>After a crash</dt><dd>${w.crash ? 'restarts' : 'stays stopped'}</dd>` : ''}
+          ${w.kind !== 'none' ? `<dt>Runs as</dt><dd>${esc(w.runAs)}</dd>${w.isolation ? `<dt>Security</dt><dd>${w.isolation === 'sandbox' ? 'in a sandbox' : 'a process, without a sandbox'}</dd>` : ''}<dt>Starts with the device</dt><dd>${w.autostart ? 'yes' : 'no'}</dd><dt>After a crash</dt><dd>${w.crash ? 'restarts' : 'stays stopped'}</dd>` : ''}
           ${w.mode === 'full' ? `<dt>Terminals</dt><dd>log in as ${esc(w.shellUser)}</dd>` : ''}
         </dl></div>
+        ${w.mode === 'full' && has(c, 'allow_full') ? `<div class="card" style="margin-top:16px"><h3>Allow full-system access on the device</h3>
+          <p class="muted small" style="margin:0">Run this on ${esc(w.name)} itself. It asks for that device's sudo password there; Apogee never sees it. It counts once, for 15 minutes.</p>
+          ${deviceCommand('sudo -k satellite-agent allow-full')}
+          <div class="small allow-state"></div></div>` : ''}
         <p class="muted small">The agent restarts with these settings (a few seconds), and the manager reconnects by itself.</p>`;
+      wireCommands(body);
+      watchAllowed();
     }
     const keep = () => {
       const g = (s) => $(s, el);
@@ -1289,7 +1328,7 @@ function wizard(fp) {
       if (g('.w-auto')) w.autostart = g('.w-auto').checked;
       if (g('.w-crash')) w.crash = g('.w-crash').checked;
       if (w.kind === 'existing' && g('.w-dir')) w.dir = g('.w-dir').value.trim();
-      if (w.kind === 'other') { w.odir = g('.w-dir')?.value.trim(); w.cmd = g('.w-cmd')?.value.trim(); w.ready = g('.w-ready')?.value.trim(); w.sname = g('.w-sname')?.value.trim(); }
+      if (w.kind === 'other' && g('.w-cmd')) { w.odir = g('.w-dir').value.trim(); w.cmd = g('.w-cmd').value.trim(); w.ready = g('.w-ready').value.trim(); w.sname = g('.w-sname').value.trim(); }
       if (g('.w-name')) w.name = g('.w-name').value.trim() || c.info.words;
       if (g('.w-shell')) w.shellUser = g('.w-shell').value;
     };
@@ -1312,6 +1351,7 @@ function wizard(fp) {
           } catch (e) { return err(String(e)); }
         }
         if (w.kind === 'other' && (!w.odir || !w.cmd)) return err('The folder and the command are needed.');
+        if (w.kind !== 'none' && w.iso?.bad()) return err(w.iso.bad());
         if (w.kind !== 'none' && !w.runAs) return err('Choose the user the server runs as (an account on the device, not root).');
       }
       if (w.step < STEPS.length - 1) { w.step++; return render(); }
@@ -1330,7 +1370,7 @@ function describeServer(w) {
 
 function serverFromWizard(w) {
   if (w.kind === 'none') return null;
-  const base = { run_as: w.runAs, autostart: w.autostart, restart_on_crash: w.crash };
+  const base = { run_as: w.runAs, autostart: w.autostart, restart_on_crash: w.crash, isolation: w.isolation || 'process' };
   if (w.kind === 'other') {
     const command = (w.cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map((x) => x.replace(/^["']|["']$/g, ''));
     return { ...base, name: w.sname || 'Game server', dir: w.odir, command, ready_line: w.ready || null, rcon_port: null, game: 'custom', ports: [] };

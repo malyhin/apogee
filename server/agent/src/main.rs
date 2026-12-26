@@ -11,18 +11,21 @@ mod fileops;
 mod game;
 mod files;
 mod games;
+mod helper;
 mod history;
 mod instances;
 mod limits;
 mod logs;
 mod mods;
 mod net;
+mod own;
 mod peer;
 mod players;
 mod plugins;
 mod pty;
 mod rcon;
 mod reach;
+mod sandbox;
 mod schedule;
 mod server;
 mod setup;
@@ -66,13 +69,14 @@ impl Agent {
             page_size: setup::page_size(),
             privileged: pty::is_root(),
             features: FEATURES.iter().map(|f| f.to_string()).collect(),
+            full_allowed: self.cfg.mode.is_none() && setup::full_allowed(&self.cfg.state_dir),
             last_update: update::last_update(&self.cfg.state_dir),
         }
     }
 }
 
 /// What this agent can do (AgentInfo.features): a manager offers only these.
-const FEATURES: [&str; 15] = ["limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start", "mods"];
+const FEATURES: [&str; 17] = ["sandbox", "allow_full", "limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start", "mods"];
 
 fn os_name() -> String {
     std::fs::read_to_string("/etc/os-release")
@@ -88,12 +92,19 @@ Commands:
   pair [MINUTES]    open pairing: prints a one-time code to type into the manager (default 15 minutes)
   code              show the current pairing code, if pairing is open
   status            show paired managers, accounts and settings
+  forget-manager ID unpair one manager, by its name or the ID that status shows
   forget-managers   unpair every manager (they'll need a new pairing code)
   reset-account     delete the account; the next manager to pair creates a new one
+                    (all three end the connections they concern, within seconds)
+  allow-full        let the next setup, within 15 minutes, choose full-system mode
   reset-setup       go back to setup (mode, server) in the manager; the agent runs as root again
+  allow-addresses   which addresses sandboxed servers may have, in server-only mode:
+                    allow-addresses 192.168.88.21-192.168.88.29 [VLAN]; without a range: list them; none: forget them
   print-unit USER   print the systemd unit (used by install.sh)
   install-units     write the services that install updates and roll back a failed one (install.sh, as root)
   apply-update      install a checked update the agent left (run by satellite-agent-update.service, as root)
+  sandbox-helper    start a sandboxed server for the agent (run by satellite-sandbox@.service, as root)
+  sandbox-init      the first program in a sandbox: becomes the server
   version
 
 The config file defaults to /etc/satellite/agent.toml (or $SATELLITE_CONFIG).";
@@ -121,8 +132,24 @@ fn main() {
         print!("{}", setup::unit_text(&exe, &config_path, args.get(1).map(String::as_str).unwrap_or("root"), None));
         return;
     }
+    // (inside a sandbox there are no settings to read)
+    if cmd == "sandbox-init" {
+        if let Err(e) = helper::init() {
+            eprintln!("satellite-agent: {e:#}");
+        }
+        std::process::exit(1);
+    }
     let result = (|| -> anyhow::Result<()> {
         let cfg = Config::load(&config_path)?;
+        // these only touch the agent's state, so not as root: in server-only mode that folder is the server's user's
+        if ["pair", "code", "status", "forget-manager", "forget-managers", "reset-account"].contains(&cmd.as_str()) && cfg.state_dir.exists() {
+            own::become_owner(&cfg.state_dir.canonicalize()?)?;
+        }
+        match cmd.as_str() {
+            "sandbox-helper" => return helper::serve(&cfg.state_dir),
+            "allow-addresses" => return helper::allow_addresses(&args[1..], &cfg.state_dir),
+            _ => {}
+        }
         let state = Arc::new(State::open(&cfg.state_dir)?);
         match cmd.as_str() {
             "run" => run(cfg, config_path.clone(), state),
@@ -132,10 +159,26 @@ fn main() {
                 println!("Update and rollback services written.");
                 Ok(())
             }
-            "apply-update" => update::apply(&cfg.state_dir),
+            "apply-update" => update::apply(&config_path, &cfg.state_dir),
             "reset-setup" => {
-                setup::reset(&config_path, &cfg.listen, &state)?;
-                println!("Setup re-opened: connect a manager to choose the mode and the server again.");
+                println!("Stopping the agent and its servers first (they save; this can take a minute or two).");
+                if setup::reset(&config_path, &cfg.listen, &state)? {
+                    println!("Setup re-opened. The server's user could change the list of paired managers and the account until now, so both start again:");
+                    println!("run  sudo satellite-agent pair  and add the device in your manager again.");
+                } else {
+                    println!("Setup re-opened: connect a manager to choose the mode and the server again.");
+                }
+                Ok(())
+            }
+            "allow-full" => {
+                match cfg.mode {
+                    Some(Mode::Full) => println!("This device is in full-system mode already."),
+                    Some(Mode::Server) => println!("This device is set up in server-only mode. To choose again:  sudo satellite-agent reset-setup   and then this."),
+                    None => {
+                        setup::allow_full(&cfg.state_dir)?;
+                        println!("Allowed: finish the setup in your manager within 15 minutes and full-system mode can be chosen, once.");
+                    }
+                }
                 Ok(())
             }
             "pair" => {
@@ -180,7 +223,17 @@ fn main() {
             "forget-managers" => {
                 state.forget_managers()?;
                 state.audit("local", "forgot all managers");
-                println!("All managers unpaired. Run 'satellite-agent pair' to pair one again (restart the agent to drop open connections).");
+                println!("All managers unpaired; their open connections end within seconds. Run 'satellite-agent pair' to pair one again.");
+                Ok(())
+            }
+            "forget-manager" => {
+                let which = args[1..].join(" ");
+                if which.is_empty() {
+                    anyhow::bail!("which one? Its name or ID, as 'satellite-agent status' shows it");
+                }
+                let name = state.forget_manager(&which)?;
+                state.audit("local", &format!("forgot manager '{name}'"));
+                println!("{name} is unpaired; its open connections end within seconds.");
                 Ok(())
             }
             "reset-account" => {
@@ -221,6 +274,7 @@ fn run(cfg: Config, config_path: PathBuf, state: Arc<State>) -> anyhow::Result<(
         let reg = instances::Registry::load(state.clone(), cfg.server.as_ref())?;
         // instance limits (cgroups), and the stats and console logs kept on the device
         limits::init();
+        update::refresh_units(&std::env::current_exe()?, &config_path, &cfg.state_dir);
         history::start(&cfg.state_dir);
         let agent = Arc::new(Agent { cfg: cfg.clone(), config_path, state: state.clone(), identity, throttle: Default::default(), peers: Default::default() });
         let info = agent.info();

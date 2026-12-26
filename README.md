@@ -17,6 +17,8 @@ network, pairs with them, and gives you everything in one window.
   window, switch them on and off, go back to the version before, and change Carbon's settings.
 - **Alerts** to Discord or any webhook, and as Windows notifications: crashes, servers that don't come back,
   failed tasks, a full disk, a hot device.
+- **Sandbox:** a server that's broken into reaches its own folder and the internet, not the rest of the device or your
+  network. A server can also have a network address of its own, or live in a DMZ.
 - **Limits:** a memory and CPU limit per instance, so one server can't starve the others.
 - **Server consoles** and **system terminals**, in tabs; console logs kept on the device, searchable.
 - **Files:** browse, drop files in from Windows, download as a zip, move, rename, unpack, a trash with undo, and a
@@ -64,7 +66,8 @@ apogee/
 │   │                           update (signed self-updates), backups, game (Rust updates, wipes,
 │   │                           maps), mods (Carbon and its settings), plugins, steam, schedule,
 │   │                           alerts, players, reach, diag, net, events, setup, stats, rcon,
-│   │                           pty, state, config
+│   │                           pty, state, config, sandbox (asks for sandboxed servers), helper
+│   │                           (the root side that makes them), own (working in a user's folders)
 │   ├── cli/                    satellite-cli: a command-line manager for tests and scripts, and
 │   │                           the release signing (keygen, sign, verify)
 │   ├── keys/update.pub         the public half of the release key (agents and the app check
@@ -98,6 +101,7 @@ apogee/
 │   ├── GUIDE.md                the full guide
 │   ├── ThemeGuide.md           making and sharing themes, with an example
 │   ├── SECURITY.md             how it's kept safe
+│   ├── DMZ.md                  a separate network for the servers, with the steps for MikroTik
 │   ├── AGENT-API.md            what the agent offers the app, request by request
 │   ├── RELEASING.md            the release key and making a release
 │   └── workflows/              the GitHub workflows, to copy into .github/workflows/

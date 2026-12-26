@@ -9,7 +9,7 @@
   const arch = window.__MOCK_ARCH__ || 'aarch64';
   let settings = {};
   try { settings = JSON.parse(localStorage.getItem('mock-settings') || '{}'); } catch (_) {}
-  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start', 'mods'];
+  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start', 'mods', 'allow_full', 'sandbox'];
   const info = { features: FEATURES, last_update: window.__LAST_UPDATE__ || null, name: 'Aquila Ferox', words: 'Aquila Ferox', hostname: 'raspberrypi', os: 'Debian GNU/Linux 13 (trixie)', arch, version: '0.1.0', mode: 'full', setup_done: true, page_size: 4096, privileged: true, fingerprint: fp, server_name: 'Rust (Ferrite)' };
   const fresh = { ...info, mode: null, setup_done: false, page_size: arch === 'aarch64' ? 16384 : 4096, server_name: null };
 
@@ -54,7 +54,7 @@
   const game = arch === 'aarch64' ? 'rust-ferrite' : 'rust';
   let instances = [
     { id: 'rust-ferrite', name: 'Rust (Ferrite)', game, dir: SRV, command: ['./start.sh'], run_as: 'mike', autostart: true, restart_on_crash: true, ready_line: 'Server startup complete', ports: RP(28015), description: null },
-    { id: 'test-map', name: 'Test map', game, dir: '/home/mike/rust-server/test-map', command: ['./start.sh'], run_as: 'mike', autostart: false, restart_on_crash: true, ready_line: 'Server startup complete', ports: RP(28115), description: 'Small map for trying plugins', limits: { memory_mb: 3072, cpu_percent: 200 } },
+    { id: 'test-map', name: 'Test map', game, dir: '/home/mike/rust-server/test-map', command: ['./start.sh'], run_as: 'mike', autostart: false, restart_on_crash: true, ready_line: 'Server startup complete', ports: RP(28115), isolation: 'sandbox', network: { address: '', gateway: '', vlan: 0 }, description: 'Small map for trying plugins', limits: { memory_mb: 3072, cpu_percent: 200 } },
   ];
   mkdir('/home/mike/rust-server/test-map');
   put('/home/mike/rust-server/test-map/server.env', 'IDENTITY=test\nWORLDSIZE=1000\n');
@@ -93,6 +93,8 @@
     },
     search_logs: (o) => ({ matches: o.query.toLowerCase().includes('saved') ? [0, 1].map((k) => ({ day: dayIso(k), line: 'Saved 41,622 ents, cache(0.06), write(0.02), disk(0.01).' })) : [], truncated: false }),
     suggest_ports: () => { const used = new Set(instances.flatMap((x) => x.ports.map((p) => p.port))); let b = 28015; while (RP(b).some((p) => used.has(p.port))) b += 100; return RP(b); },
+    // window.__NO_SANDBOX__ = 'why' for a device without sandboxes, __ALLOWED__ = [] for one in server-only mode
+    sandbox_support: () => (window.__NO_SANDBOX__ ? { ready: false, why: window.__NO_SANDBOX__, own_address: { ready: false, why: window.__NO_SANDBOX__ } } : { ready: true, why: null, own_address: { ready: true, device: 'eth0', address: '192.168.88.20', prefix: 24, gateway: '192.168.88.1', allowed: window.__ALLOWED__ || null } }),
     create_instance: (o) => { const id = o.spec.id || o.spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (instances.some((x) => x.id === id)) throw `the identity ${id} is taken on this device`; window.__CREATED__ = o.spec; if (instances.some((x) => x.dir === o.spec.dir)) throw `${o.spec.dir} already has an instance`; instances.push({ ...o.spec, id }); mkdir(o.spec.dir); statuses[id] = { instance: id, state: 'stopped', autostart: o.spec.autostart, restart_on_crash: o.spec.restart_on_crash, since_unix: Date.now() / 1000 }; setTimeout(() => emit('device-event', { fp, ev: { kind: 'instances' } }), 20); return { ...o.spec, id }; },
     rename_instance: (o) => { const x = instances.find((y) => y.id === o.id); if (['running', 'starting'].includes(statuses[o.id]?.state)) throw 'stop it first'; if (instances.some((y) => y.id === o.identity)) throw 'taken'; window.__RENAMED__ = o; statuses[o.identity] = { ...statuses[o.id], instance: o.identity }; x.id = o.identity; if (o.rename_folder) { x.dir = x.dir.replace(/[^/]+$/, o.identity); mkdir(x.dir); } setTimeout(() => emit('device-event', { fp, ev: { kind: 'instances' } }), 20); return { ...x, dir_shown: x.dir }; },
     update_instance: (o) => { instances = instances.map((x) => (x.id === o.id ? { ...o.spec, id: o.id } : x)); window.__UPDATED__ = o.spec; setTimeout(() => emit('device-event', { fp, ev: { kind: 'instances' } }), 20); return o.spec; },
@@ -275,13 +277,14 @@
           case 'request':
             if (fsOps[a.op.op] && !(a.op.op === 'list_dir' && window.__FRESH__ === true)) return fsOps[a.op.op](a.op);
             if (instOps[a.op.op]) return instOps[a.op.op](a.op);
-            if (a.op.op === 'info') return window.__FRESH__ === true ? fresh : info;
+            if (a.op.op === 'info') return window.__FRESH__ === true ? { ...fresh, full_allowed: !!window.__FULL_ALLOWED__ } : info;
             if (a.op.op === 'list_users') return [{ name: 'mike', uid: 1000, home: '/home/mike' }, { name: 'rust', uid: 1001, home: '/home/rust' }];
             if (a.op.op === 'fix_page_size') return { changed: true, reboot_needed: true, msg: 'kernel=kernel8.img added; restart the device to use it' };
             if (a.op.op === 'make_dir') return { path: a.op.path };
             if (a.op.op === 'install_package') { setTimeout(async () => { for (let i = 1; i <= 5; i++) { await new Promise((r) => setTimeout(r, 80)); emit('device-event', { fp, ev: { kind: 'job', id: 1, progress: i / 5, line: i === 5 ? 'Unpacked 9481 files; giving them to mike' : null, done: false, ok: false } }); } emit('device-event', { fp, ev: { kind: 'job', id: 1, done: true, ok: true, result: { dir: '/home/mike/rust-server/ferrite-arm64', has_start_sh: true, maps: [{ identity: 'map-3500', size: '3500', seed: '1182796353' }] } } }); }, 50); return { job: 1 }; }
             if (a.op.op === 'install_rust_server') { window.__INSTALL__ = a.op; setTimeout(async () => { const lines = ['Downloading SteamCMD into /home/mike/steamcmd', 'Downloading the Rust server into ' + a.op.dir + ' (about 10 GB the first time)']; for (let i = 1; i <= 8; i++) { await new Promise((r) => setTimeout(r, window.__SLOW__ || 90)); emit('device-event', { fp, ev: { kind: 'job', id: 2, progress: i / 8, line: lines[i - 1] || `\x1b[0m Update state (0x61) downloading, progress: ${(i * 12.5).toFixed(2)}`, done: false, ok: false } }); } emit('device-event', { fp, ev: { kind: 'job', id: 2, done: true, ok: true, result: { dir: a.op.dir, has_start_sh: true, maps: [] } } }); }, 50); return { job: 2 }; }
             if (a.op.op === 'list_dir') return { path: a.op.path, entries: arch === 'aarch64' ? [{ name: 'start.sh' }] : [{ name: 'RustDedicated' }] };
+            if (a.op.op === 'setup_apply' && a.op.setup.mode === 'full' && !window.__FULL_ALLOWED__) throw 'full-system mode has to be allowed on the device itself first. There, run:  sudo -k satellite-agent allow-full   (it counts for 15 minutes)';
             if (a.op.op === 'setup_apply') { window.__FRESH__ = 'applied'; window.__SETUP__ = a.op.setup; setInterval(stats, 300); setTimeout(() => emit('device-event', { fp, ev: { kind: 'server', ...statuses['rust-ferrite'] } }), 2500); return { restarting: true }; }
             return null;
           case 'open_terminal': {

@@ -1,7 +1,8 @@
 //! The file manager's longer jobs: copying and moving items between folders, and unpacking archives. They run as
 //! jobs, sending progress to the manager, and can be stopped.
 
-use crate::files::{own_like_parent, Files};
+use crate::files::Files;
+use crate::own::{as_owner, maybe_as, owner_of, Ids};
 use satellite_proto::JobEvent;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,30 +22,48 @@ pub fn tree_size(p: &Path) -> u64 {
 }
 
 /// Copies a file, folder or link to `to` (which must not exist), keeping permissions; links stay links.
-/// `progress` gets the bytes copied since its last call.
+/// `progress` gets the bytes copied since its last call. Read with the rights of whoever's folder it comes from, and
+/// written with those of whoever's it goes to.
 pub fn copy_tree(from: &Path, to: &Path, progress: &mut dyn FnMut(u64), stop: &AtomicBool) -> anyhow::Result<()> {
+    let place = |p: &Path| p.parent().and_then(owner_of);
+    copy_as(from, to, (place(from), place(to)), progress, stop)
+}
+
+/// Copies what's in a folder into one that's there already.
+pub fn copy_into(from: &Path, to: &Path, who: (Option<Ids>, Option<Ids>), progress: &mut dyn FnMut(u64), stop: &AtomicBool) -> anyhow::Result<()> {
+    let items: Vec<_> = maybe_as(who.0, || std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>())?;
+    for e in items {
+        copy_as(&e.path(), &to.join(e.file_name()), who, progress, stop)?;
+    }
+    Ok(())
+}
+
+/// `copy_tree`, reading and writing as these users.
+pub fn copy_as(from: &Path, to: &Path, (reader, writer): (Option<Ids>, Option<Ids>), progress: &mut dyn FnMut(u64), stop: &AtomicBool) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    let mode = |m: &std::fs::Metadata| std::fs::Permissions::from_mode(m.permissions().mode() & 0o777);
     if stop.load(Ordering::Relaxed) {
         anyhow::bail!("stopped");
     }
-    let md = std::fs::symlink_metadata(from)?;
+    let md = maybe_as(reader, || std::fs::symlink_metadata(from))?;
     if md.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        let target = maybe_as(reader, || std::fs::read_link(from))?;
+        maybe_as(writer, || std::os::unix::fs::symlink(target, to))?;
     } else if md.is_dir() {
-        std::fs::create_dir(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()), progress, stop)?;
+        maybe_as(writer, || std::fs::create_dir(to))?;
+        let items: Vec<_> = maybe_as(reader, || std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>())?;
+        for e in items {
+            copy_as(&e.path(), &to.join(e.file_name()), (reader, writer), progress, stop)?;
         }
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(md.permissions().mode()))?;
-    } else {
-        let mut src = std::fs::File::open(from)?;
-        let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+        maybe_as(writer, || std::fs::set_permissions(to, mode(&md)))?;
+    } else if md.is_file() {
+        let mut src = maybe_as(reader, || std::fs::File::open(from))?;
+        let mut dst = maybe_as(writer, || std::fs::OpenOptions::new().write(true).create_new(true).open(to))?;
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             if stop.load(Ordering::Relaxed) {
                 drop(dst);
-                let _ = std::fs::remove_file(to);
+                let _ = maybe_as(writer, || std::fs::remove_file(to));
                 anyhow::bail!("stopped");
             }
             let n = src.read(&mut buf)?;
@@ -54,29 +73,10 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &mut dyn FnMut(u64), stop: &A
             dst.write_all(&buf[..n])?;
             progress(n as u64);
         }
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(md.permissions().mode()))?;
+        dst.set_permissions(mode(&md))?;
     }
+    // (pipes and sockets are only good while their program runs: left out)
     Ok(())
-}
-
-/// Gives a whole tree to the owner of the folder it's in (when the agent runs as root).
-pub fn own_tree_like_parent(p: &Path) {
-    use std::os::unix::fs::MetadataExt;
-    if !nix::unistd::geteuid().is_root() {
-        return;
-    }
-    let Some(md) = p.parent().and_then(|d| std::fs::metadata(d).ok()) else { return };
-    fn walk(p: &Path, uid: u32, gid: u32) {
-        let _ = std::os::unix::fs::lchown(p, Some(uid), Some(gid));
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                for e in rd.flatten() {
-                    walk(&e.path(), uid, gid);
-                }
-            }
-        }
-    }
-    walk(p, md.uid(), md.gid());
 }
 
 /// "name copy", "name copy 2", … for copying into the folder the item is already in.
@@ -124,10 +124,7 @@ impl Reporter<'_> {
 /// Copies or moves items into `dest_dir`. Moving within one disk is a rename; across disks it's a copy, then
 /// the original is removed.
 pub fn transfer(files: &Files, paths: &[String], dest_dir: &str, copy: bool, emit: &(dyn Fn(JobEvent) + Send + Sync), stop: &AtomicBool) -> anyhow::Result<serde_json::Value> {
-    let dest = files.resolve(dest_dir, true)?;
-    if !dest.is_dir() {
-        anyhow::bail!("{dest_dir} isn't a folder");
-    }
+    let dest = files.resolve_dir_to_write(dest_dir)?;
     let mut items = vec![];
     for p in paths {
         let src = files.resolve_item(p)?;
@@ -155,18 +152,16 @@ pub fn transfer(files: &Files, paths: &[String], dest_dir: &str, copy: bool, emi
                 let _ = crate::files::remove_tree(&to);
                 return Err(e);
             }
-            own_tree_like_parent(&to);
         } else {
-            match std::fs::rename(&src, &to) {
+            match crate::own::rename(&src, &to) {
                 Ok(()) => {}
-                Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                Err(e) if crate::files::is_other_disk(&e) => {
                     rep.line(format!("Moving {name} to another disk"));
                     rep.total += tree_size(&src);
                     if let Err(e) = copy_tree(&src, &to, &mut |n| rep.add(n), stop) {
                         let _ = crate::files::remove_tree(&to);
                         return Err(e);
                     }
-                    own_tree_like_parent(&to);
                     crate::files::remove_tree(&src)?;
                 }
                 Err(e) => anyhow::bail!("{name}: {e}"),
@@ -195,6 +190,17 @@ pub fn archive_kind(name: &str) -> Option<ArchiveKind> {
     }
 }
 
+/// tar's option for how the archive is compressed (it can't tell by itself when it reads from its input).
+fn tar_kind(name: &str) -> &'static [&'static str] {
+    let n = name.to_lowercase();
+    match () {
+        _ if n.ends_with("gz") => &["-z"],
+        _ if n.ends_with("xz") => &["-J"],
+        _ if n.ends_with("bz2") || n.ends_with(".tbz") => &["-j"],
+        _ => &[],
+    }
+}
+
 /// The archive's name without its extension: "maps.tar.gz" → "maps".
 fn stem(name: &str) -> String {
     let n = name.to_lowercase();
@@ -215,7 +221,10 @@ fn safe_entry(name: &str) -> bool {
 /// new folder named after the archive, so it never spills loose files. Returns the folder it made.
 pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobEvent) + Send + Sync), stop: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     let arc = files.resolve(archive, true)?;
-    let dest = files.resolve(dest_dir, true)?;
+    let dest = files.resolve_dir_to_write(dest_dir)?;
+    // unpacked with the rights of whoever's folder it goes to; the archive is opened here, as they may not reach it
+    let whose = owner_of(&dest);
+    let open = || as_owner(arc.parent().unwrap_or(Path::new("/")), || std::fs::File::open(&arc));
     let name = arc.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let kind = archive_kind(&name).ok_or_else(|| anyhow::anyhow!("{name} isn't a .zip or .tar archive"))?;
     let mut rep = Reporter { emit, done: 0, total: 0, last: Instant::now() };
@@ -223,7 +232,7 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
     // the entries, checked before anything is written
     let (entries, sizes): (Vec<String>, u64) = match kind {
         ArchiveKind::Zip => {
-            let mut z = zip::ZipArchive::new(std::fs::File::open(&arc)?)?;
+            let mut z = zip::ZipArchive::new(open()?)?;
             let mut v = vec![];
             let mut total = 0;
             for i in 0..z.len() {
@@ -234,7 +243,7 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
             (v, total)
         }
         ArchiveKind::Tar => {
-            let out = std::process::Command::new("tar").arg("-tf").arg(&arc).output()?;
+            let out = std::process::Command::new("tar").arg("-t").args(tar_kind(&name)).args(["-f", "-"]).stdin(open()?).output()?;
             if !out.status.success() {
                 anyhow::bail!("not a readable archive: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
@@ -252,8 +261,7 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
     let top_name = tops.iter().next().copied().unwrap_or("");
     let target = if single_top && std::fs::symlink_metadata(dest.join(top_name)).is_err() { dest.clone() } else { free_name(&dest, &stem(&name), true) };
     if target != dest {
-        std::fs::create_dir(&target)?;
-        own_like_parent(&target);
+        maybe_as(whose, || std::fs::create_dir(&target))?;
     }
     rep.total = sizes.max(1);
     rep.line(format!("Unpacking {} items into {}", entries.len(), files.shown(&target)));
@@ -261,7 +269,7 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
     match kind {
         ArchiveKind::Zip => {
             use std::os::unix::fs::PermissionsExt;
-            let mut z = zip::ZipArchive::new(std::fs::File::open(&arc)?)?;
+            let mut z = zip::ZipArchive::new(open()?)?;
             for i in 0..z.len() {
                 if stop.load(Ordering::Relaxed) {
                     anyhow::bail!("stopped");
@@ -274,13 +282,15 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
                     continue;
                 }
                 if f.is_dir() {
-                    std::fs::create_dir_all(&out)?;
+                    maybe_as(whose, || std::fs::create_dir_all(&out))?;
                     continue;
                 }
-                if let Some(p) = out.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                let mut w = std::fs::File::create(&out)?;
+                let mut w = maybe_as(whose, || {
+                    if let Some(p) = out.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    std::fs::File::create(&out)
+                })?;
                 let mut buf = vec![0u8; 256 * 1024];
                 loop {
                     let n = f.read(&mut buf)?;
@@ -291,17 +301,21 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
                     rep.add(n as u64);
                 }
                 if let Some(m) = f.unix_mode() {
-                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(m & 0o777));
+                    let _ = w.set_permissions(std::fs::Permissions::from_mode(m & 0o777));
                 }
             }
         }
         ArchiveKind::Tar => {
-            let mut child = std::process::Command::new("tar")
-                .arg("-xvf")
-                .arg(&arc)
-                .arg("-C")
-                .arg(&target)
-                .arg("--no-same-owner")
+            let mut cmd = std::process::Command::new("tar");
+            if let Some((uid, gid)) = whose.filter(|_| crate::pty::is_root()) {
+                std::os::unix::process::CommandExt::gid(std::os::unix::process::CommandExt::uid(&mut cmd, uid), gid);
+            }
+            let mut child = cmd
+                .args(["-x", "-v"])
+                .args(tar_kind(&name))
+                .args(["-f", "-", "--no-same-owner"])
+                .current_dir(&target)
+                .stdin(open()?)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()?;
@@ -325,12 +339,6 @@ pub fn extract(files: &Files, archive: &str, dest_dir: &str, emit: &(dyn Fn(JobE
                 anyhow::bail!("unpacking failed: {}", String::from_utf8_lossy(&st.stderr).lines().last().unwrap_or(""));
             }
         }
-    }
-    // everything belongs to whoever owns the folder it was unpacked into
-    if target == dest {
-        own_tree_like_parent(&dest.join(top_name));
-    } else {
-        own_tree_like_parent(&target);
     }
     let made = if target == dest { dest.join(top_name) } else { target };
     Ok(serde_json::json!({ "dir": files.shown(&made) }))

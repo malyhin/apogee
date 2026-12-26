@@ -15,25 +15,29 @@ fn lan_addresses() -> Vec<String> {
     out.map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter(|a| !a.contains(':')).map(String::from).collect()).unwrap_or_default()
 }
 
-/// Whether something on the device has this UDP port open (the server, once it's up).
-fn udp_listening(port: u16) -> bool {
+/// Whether this UDP port is open where the server `pid` is (it can have a network of its own).
+fn udp_listening(pid: u32, port: u16) -> bool {
     let hex = format!(":{port:04X} ");
-    ["/proc/net/udp", "/proc/net/udp6"].iter().any(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).any(|l| l.split_whitespace().nth(1).is_some_and(|local| format!("{local} ").contains(&hex))))
+    [format!("/proc/{pid}/net/udp"), format!("/proc/{pid}/net/udp6")].iter().any(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).any(|l| l.split_whitespace().nth(1).is_some_and(|local| format!("{local} ").contains(&hex))))
 }
 
 /// Asks a Source-engine server for its info (A2S_INFO, with the challenge newer servers want). True if it answers.
 fn a2s_answers(addr: std::net::SocketAddr) -> bool {
-    let Ok(sock) = std::net::UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }) else { return false };
+    std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect(addr).map(|_| s)).is_ok_and(a2s_on)
+}
+
+/// `a2s_answers`, on a socket that's connected to the server.
+fn a2s_on(sock: std::net::UdpSocket) -> bool {
     let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(1200)));
     let base = b"\xFF\xFF\xFF\xFFTSource Engine Query\0".to_vec();
     let mut q = base.clone();
     let mut buf = [0u8; 1400];
     for _ in 0..4 {
-        if sock.send_to(&q, addr).is_err() {
+        if sock.send(&q).is_err() {
             return false;
         }
-        match sock.recv_from(&mut buf) {
-            Ok((n, _)) if n >= 5 && buf[..4] == [0xFF; 4] => match buf[4] {
+        match sock.recv(&mut buf) {
+            Ok(n) if n >= 5 && buf[..4] == [0xFF; 4] => match buf[4] {
                 0x49 => return true,
                 0x41 if n >= 9 => {
                     q = base.clone();
@@ -55,7 +59,8 @@ pub async fn check(s: &Arc<Server>) -> anyhow::Result<serde_json::Value> {
     let status = s.status();
     let running = s.pid().is_some();
     let up_secs = if running { crate::state::now().saturating_sub(status.since_unix) } else { 0 };
-    let listening = udp_listening(game);
+    let listening = s.pid().is_some_and(|p| udp_listening(p, game));
+    let own = crate::sandbox::own_network(&spec).then(|| s.id.clone());
     let (public_ip, servers) = tokio::task::spawn_blocking(|| -> anyhow::Result<(String, Vec<serde_json::Value>)> {
         let ip = crate::net::get_text("https://api.ipify.org", 64).or_else(|_| crate::net::get_text("https://ipv4.icanhazip.com", 64))?.trim().to_string();
         if ip.parse::<std::net::Ipv4Addr>().is_err() {
@@ -67,12 +72,16 @@ pub async fn check(s: &Arc<Server>) -> anyhow::Result<serde_json::Value> {
     .await??;
     let ours: Vec<&serde_json::Value> = servers.iter().filter(|x| x["gameport"].as_u64() == Some(game as u64) || query.is_some_and(|q| x["addr"].as_str().is_some_and(|a| a.ends_with(&format!(":{q}"))))).collect();
     let listed = !ours.is_empty();
-    let lan = lan_addresses();
+    // (the router forwards to the server's own address, if it has one)
+    let lan = if own.is_some() { vec![spec.network.address.split('/').next().unwrap_or_default().to_string()] } else { lan_addresses() };
     // the server query: on the device itself (is it answering at all?) and through the public address
     let qport = query.unwrap_or(game);
     let ip: std::net::Ipv4Addr = public_ip.parse()?;
     let (answers_lan, answers_public) = tokio::task::spawn_blocking(move || {
-        let local = (0..2).any(|_| a2s_answers((std::net::Ipv4Addr::LOCALHOST, qport).into()));
+        let local = (0..2).any(|_| match &own {
+            Some(id) => crate::sandbox::connect(id, qport, true).is_ok_and(|fd| a2s_on(fd.into())),
+            None => a2s_answers((std::net::Ipv4Addr::LOCALHOST, qport).into()),
+        });
         let public = local && (0..2).any(|_| a2s_answers((ip, qport).into()));
         (local, public)
     })

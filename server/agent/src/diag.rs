@@ -34,7 +34,7 @@ pub fn bundle(agent: &Arc<Agent>) -> serde_json::Value {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect::<Vec<_>>())
         .unwrap_or_else(|| vec!["(the agent's journal can't be read here)".into()]);
-    let units: Vec<serde_json::Value> = [crate::setup::UNIT_PATH, crate::update::UNIT_UPDATE_PATH, crate::update::UNIT_UPDATE, crate::update::UNIT_ROLLBACK]
+    let units: Vec<serde_json::Value> = [crate::setup::UNIT_PATH, crate::update::UNIT_UPDATE_PATH, crate::update::UNIT_UPDATE, crate::update::UNIT_ROLLBACK, crate::update::UNIT_SANDBOX_SOCKET, crate::update::UNIT_SANDBOX]
         .iter()
         .map(|u| serde_json::json!({ "path": u, "exists": std::path::Path::new(u).exists() }))
         .collect();

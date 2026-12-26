@@ -212,8 +212,7 @@ fn env_set(path: &Path, keys: &[&str], value: &str) -> anyhow::Result<()> {
     if !done {
         out.push(format!("{key}={value}"));
     }
-    std::fs::write(path, out.join("\n") + "\n")?;
-    Ok(())
+    crate::mods::write_whole(path, (out.join("\n") + "\n").as_bytes())
 }
 
 /// The files a wipe removes from the world's folder. `keep_maps`: the .map files stay (Ferrite: they're made on
@@ -316,21 +315,26 @@ pub async fn wipe(s: &Arc<Server>, blueprints: bool, seed: &str, size: Option<u3
             crate::backups::create(s, "saves", "before-wipe", "", emit).await?;
         }
         let _hold = s.hold("being wiped")?;
-        let mut removed = vec![];
-        for e in std::fs::read_dir(&world)?.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if e.path().is_file() && wiped(&n, blueprints, keep_maps) {
-                std::fs::remove_file(e.path())?;
-                removed.push(n);
+        // as the server's user: a plugin could have made any of this a link to somewhere else
+        let ids = crate::mods::owner(s)?;
+        let removed = crate::own::as_user(ids, || -> std::io::Result<Vec<String>> {
+            let mut removed = vec![];
+            for e in std::fs::read_dir(&world)?.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if e.path().is_file() && wiped(&n, blueprints, keep_maps) {
+                    std::fs::remove_file(e.path())?;
+                    removed.push(n);
+                }
             }
-        }
+            Ok(removed)
+        })?;
         line(format!("Wiped {}{}: {} files removed", if blueprints { "the map and blueprints" } else { "the map" }, format_args!(" of {}", s.name()), removed.len()));
         if let Some(seed) = new_seed {
-            env_set(&s.dir().join("server.env"), seed_keys(s), &seed.to_string())?;
+            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), seed_keys(s), &seed.to_string()))?;
             line(format!("New seed: {seed}"));
         }
         if let Some(z) = new_size {
-            env_set(&s.dir().join("server.env"), size_keys(s), &z.to_string())?;
+            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), size_keys(s), &z.to_string()))?;
             line(format!("Map size: {z}"));
         }
         Ok::<_, anyhow::Error>(serde_json::json!({ "removed": removed, "seed": new_seed, "size": new_size }))

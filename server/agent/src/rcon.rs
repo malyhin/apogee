@@ -18,17 +18,47 @@ struct Ask {
     reply: oneshot::Sender<String>,
 }
 
-/// The open connection to each server, by port. Every command goes over the same one: Rust allows 5 connections from
+/// Where a server's RCON is: a port on the device's loopback, or on the server's own when it has a network of its own
+/// (then the instance's identity, too).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct At {
+    port: u16,
+    inside: Option<String>,
+}
+
+impl From<u16> for At {
+    fn from(port: u16) -> At {
+        At { port, inside: None }
+    }
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn connect(at: &At, password: &str) -> Result<Ws, tungstenite::Error> {
+    let tcp = match &at.inside {
+        None => tokio::net::TcpStream::connect(("127.0.0.1", at.port)).await?,
+        Some(id) => {
+            let (id, port) = (id.clone(), at.port);
+            let fd = tokio::task::spawn_blocking(move || crate::sandbox::connect(&id, port, false)).await.map_err(std::io::Error::other)??;
+            let s = std::net::TcpStream::from(fd);
+            s.set_nonblocking(true)?;
+            tokio::net::TcpStream::from_std(s)?
+        }
+    };
+    Ok(tokio_tungstenite::client_async(format!("ws://127.0.0.1:{}/{password}", at.port), tcp).await?.0)
+}
+
+/// The open connection to each server, by where it is. Every command goes over the same one: Rust allows 5 connections from
 /// an address, and takes a while to notice that one is gone, so a connection for each command soon gets refused.
-fn lines() -> &'static Mutex<HashMap<u16, mpsc::UnboundedSender<Ask>>> {
-    static L: OnceLock<Mutex<HashMap<u16, mpsc::UnboundedSender<Ask>>>> = OnceLock::new();
+fn lines() -> &'static Mutex<HashMap<At, mpsc::UnboundedSender<Ask>>> {
+    static L: OnceLock<Mutex<HashMap<At, mpsc::UnboundedSender<Ask>>>> = OnceLock::new();
     L.get_or_init(Default::default)
 }
 
 /// Hands a command to the server's connection, opening one if there's none (any more).
-fn send(port: u16, password: &str, ask: Ask) {
+fn send(at: At, password: &str, ask: Ask) {
     let mut lines = lines().lock().unwrap();
-    let ask = match lines.get(&port) {
+    let ask = match lines.get(&at) {
         Some(l) => match l.send(ask) {
             Ok(()) => return,
             Err(back) => back.0,
@@ -37,17 +67,17 @@ fn send(port: u16, password: &str, ask: Ask) {
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let _ = tx.send(ask);
-    lines.insert(port, tx);
-    tokio::spawn(line(format!("ws://127.0.0.1:{port}/{password}"), rx));
+    lines.insert(at.clone(), tx);
+    tokio::spawn(line(at, password.to_string(), rx));
 }
 
 /// One connection, until the server ends it. The commands still waiting then fail: they aren't sent again, as they
 /// may have been carried out.
-async fn line(url: String, mut asks: mpsc::UnboundedReceiver<Ask>) {
+async fn line(at: At, password: String, mut asks: mpsc::UnboundedReceiver<Ask>) {
     let mut tries = 0;
     let mut ws = loop {
-        match tokio_tungstenite::connect_async(url.as_str()).await {
-            Ok((ws, _)) => break ws,
+        match connect(&at, &password).await {
+            Ok(ws) => break ws,
             // refused by the game, not by the system: it has too many connections for now
             Err(e) if tries < 8 && !matches!(&e, tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused) => tries += 1,
             Err(_) => return,
@@ -80,8 +110,8 @@ async fn line(url: String, mut asks: mpsc::UnboundedReceiver<Ask>) {
     }
 }
 
-pub async fn serverinfo(port: u16, password: &str) -> Option<GameStats> {
-    let info: serde_json::Value = serde_json::from_str(&command(port, password, "serverinfo", 3).await.ok()?).ok()?;
+pub async fn serverinfo(at: impl Into<At>, password: &str) -> Option<GameStats> {
+    let info: serde_json::Value = serde_json::from_str(&command(at, password, "serverinfo", 3).await.ok()?).ok()?;
     let u = |k: &str| info.get(k).and_then(|x| x.as_u64());
     let s = |k: &str| info.get(k).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
     Some(GameStats {
@@ -97,23 +127,23 @@ pub async fn serverinfo(port: u16, password: &str) -> Option<GameStats> {
     })
 }
 
-/// The RCON port and password of an instance that has RCON (Rust), while it runs.
-pub fn of(s: &crate::server::Server) -> anyhow::Result<(u16, String)> {
+/// Where the RCON is and its password, of an instance that has RCON (Rust), while it runs.
+pub fn of(s: &crate::server::Server) -> anyhow::Result<(At, String)> {
     let port = s.rcon_port().ok_or_else(|| anyhow::anyhow!("{} has no RCON (only Rust servers do)", s.name()))?;
     if s.pid().is_none() {
         anyhow::bail!("{} isn't running", s.name());
     }
     let pw = crate::instances::reg_secret().ok_or_else(|| anyhow::anyhow!("no RCON password on this device"))?;
-    Ok((port, pw))
+    Ok((At { port, inside: crate::sandbox::own_network(&s.spec()).then(|| s.id.clone()) }, pw))
 }
 
 /// Runs a command and returns the server's reply (its "Message"). Waits up to `secs` (a save can take a while).
-pub async fn command(port: u16, password: &str, cmd: &str, secs: u64) -> anyhow::Result<String> {
+pub async fn command(at: impl Into<At>, password: &str, cmd: &str, secs: u64) -> anyhow::Result<String> {
     static NEXT: AtomicI64 = AtomicI64::new(7100);
     // a number of its own, and one the game reads as an int
     let id = 7100 + NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000_000;
     let (reply, answer) = oneshot::channel();
-    send(port, password, Ask { id, text: cmd.to_string(), reply });
+    send(at.into(), password, Ask { id, text: cmd.to_string(), reply });
     match tokio::time::timeout(Duration::from_secs(secs), answer).await {
         Ok(Ok(r)) => Ok(r),
         Ok(Err(_)) => anyhow::bail!("RCON isn't answering (is the server fully started?)"),
@@ -127,9 +157,8 @@ pub fn quote(s: &str) -> String {
 }
 
 /// Everything RCON sends, live (chat comes this way): calls `on` for each message until the connection ends.
-pub async fn listen(port: u16, password: &str, mut on: impl FnMut(serde_json::Value)) {
-    let url = format!("ws://127.0.0.1:{port}/{password}");
-    let Ok((mut ws, _)) = tokio_tungstenite::connect_async(url).await else { return };
+pub async fn listen(at: At, password: &str, mut on: impl FnMut(serde_json::Value)) {
+    let Ok(mut ws) = connect(&at, password).await else { return };
     while let Some(Ok(m)) = ws.next().await {
         if let Message::Text(t) = m {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {

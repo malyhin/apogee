@@ -105,8 +105,10 @@ from this repository:
   It downloads the newest release's build for the device's processor and checks its signature with the public
   key in `server/keys/update.pub`.
 - **Ready-made, by hand:** download `satellite-agent-aarch64` (Raspberry Pi and other ARM) or `satellite-agent-x86_64`
-  from the release, put it in `server/bin/` of a copy of the project on the device, and run
-  `sudo bash server/install.sh`. That build already knows your repository.
+  and the `.sig` file with the same name from the release, put both in `server/bin/` of a copy of the project on the
+  device, and run `sudo bash server/install.sh`. It checks the signature like the one command does, and installs nothing
+  without a good one. That build already knows your repository. (Builds from the *build* workflow's artifacts aren't
+  signed, so the installer refuses them.)
 - **Compiled on the device:** `git clone https://github.com/malyhin/apogee.git`, then
   `cd apogee && sudo bash server/install.sh`. The agent learns the repository from the clone.
 

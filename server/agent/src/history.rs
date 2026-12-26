@@ -321,7 +321,6 @@ async fn sampler() {
     let mut n: u64 = 0;
     // each instance's last game figures (from RCON every 6 s, while it runs)
     let mut games: HashMap<String, GameStats> = HashMap::new();
-    let secret = crate::instances::reg_secret();
     let mut acc = Acc::default();
     loop {
         tick.tick().await;
@@ -341,15 +340,19 @@ async fn sampler() {
             if !running {
                 games.remove(&s.id);
             } else if n.is_multiple_of(3) {
-                if let (Some(port), Some(pw)) = (s.rcon_port(), secret.as_ref()) {
-                    if let Some(g) = crate::rcon::serverinfo(port, pw).await {
+                if let Ok((at, pw)) = crate::rcon::of(s) {
+                    if let Some(g) = crate::rcon::serverinfo(at, &pw).await {
                         games.insert(s.id.clone(), g);
                     }
                 }
             }
             let mut process = sampler.process(pid);
             // with a cgroup of its own, the memory of everything the server started counts
-            if let (Some(p), Some(m)) = (process.as_mut(), crate::limits::groups().and_then(|g| g.memory_now(&s.id))) {
+            let all_of_it = match s.spec().isolation {
+                satellite_proto::Isolation::Process => crate::limits::groups().and_then(|g| g.memory_now(&s.id)),
+                satellite_proto::Isolation::Sandbox => crate::sandbox::memory_now(&s.id),
+            };
+            if let (Some(p), Some(m)) = (process.as_mut(), all_of_it) {
                 p.rss = p.rss.max(m);
             }
             list.push(satellite_proto::InstanceStats { id: s.id.clone(), process, game: games.get(&s.id).cloned() });

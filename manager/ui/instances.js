@@ -147,7 +147,7 @@ function portsEditor(box, opts) {
       const k = `${p.port}/${p.proto}`;
       if (seen.has(k)) out.push(`${k} is listed twice.`);
       seen.add(k);
-      for (const o of opts.others || []) if (o.ports.some((q) => q.port === p.port && q.proto === p.proto)) out.push(`${k} (${p.name}) is also used by “${o.name}”: the two can't run at the same time.`);
+      for (const o of opts.apart?.() ? [] : (opts.others || []).filter((o) => !ownAddress(o))) if (o.ports.some((q) => q.port === p.port && q.proto === p.proto)) out.push(`${k} (${p.name}) is also used by “${o.name}”: the two can't run at the same time.`);
     }
     const w = $('.p-warn', box);
     if (w) w.innerHTML = out.map((m) => `<div>${esc(m)}</div>`).join('');
@@ -156,10 +156,112 @@ function portsEditor(box, opts) {
   render();
   return {
     get: () => ports.map((p) => ({ name: p.name, proto: p.proto, port: p.port })),
+    check,
     /** Problems that make the ports unusable (clashes with stopped instances are only a warning). */
     bad: () => check().filter((m) => !m.includes('the two can')),
   };
 }
+
+/* ---------------- sandbox or process, and the address ---------------- */
+/** Whether an instance has an address of its own (then all ports are its own, too). */
+const ownAddress = (x) => x?.isolation === 'sandbox' && !!x.network?.address;
+
+/** Whether sandboxes work on a device, and addresses of their own ({ ready, why, own_address }). */
+async function sandboxSupport(fp) {
+  const no = (why) => ({ ready: false, why, own_address: { ready: false, why } });
+  if (!has(S.conn[fp], 'sandbox')) return no('This device’s agent is older: update it for sandboxes.');
+  try { return await req(fp, { op: 'sandbox_support' }, true); } catch (e) { return no(String(e)); }
+}
+
+const ipNumber = (a) => a.split('/')[0].split('.').reduce((n, p) => n * 256 + Number(p), 0);
+
+/**
+ * The choice between a sandbox and a process, in `box`, with a sandbox's address.
+ * opts: { fp, value ({ isolation, network }; null: a sandbox where that works), user () => who a process runs as,
+ * locked (why it can't change now), network (false: no address), onChange }
+ * Returns { get () => { isolation, network }, bad () => what's wrong with it, or null, ready (a promise) }.
+ */
+function isolationEditor(box, opts) {
+  const n = opts.value?.network || {};
+  const v = { isolation: opts.value?.isolation || null, own: !!n.address, address: n.address || '', gateway: n.gateway || '', vlan: n.vlan || 0 };
+  let sup = null;
+  const changed = () => { opts.onChange?.(); };
+  const allowNote = () => {
+    const el = $('.iso-allow', box);
+    if (!el) return;
+    const list = sup?.own_address?.allowed;
+    const ip = v.address.split('/')[0];
+    const ok = !list || !IPV4.test(v.address) || list.some((r) => r.vlan === v.vlan && ipNumber(r.from) <= ipNumber(ip) && ipNumber(ip) <= ipNumber(r.to));
+    const cmd = ok ? '' : `sudo satellite-agent allow-addresses ${ip}${v.vlan ? ` ${v.vlan}` : ''}`;
+    if (el.dataset.cmd === cmd) return;
+    el.dataset.cmd = cmd;
+    el.innerHTML = cmd ? `<p class="muted small" style="margin:12px 0 0">In server-only mode, the device itself has to allow an address first. Run this there, once:</p>${deviceCommand(cmd)}` : '';
+    wireCommands(el);
+  };
+  const render = () => {
+    const off = opts.locked || !sup;
+    const noBox = off || (!sup.ready && v.isolation !== 'sandbox');
+    const own = sup?.own_address || {};
+    const user = opts.user?.() || 'its user';
+    const like = (own.address || '192.168.88.20').split('.').slice(0, 3).join('.');
+    box.innerHTML = `<div class="options compact" style="margin-top:0">
+        <button type="button" class="option ${v.isolation === 'sandbox' ? 'on' : ''}" data-iso="sandbox" ${noBox ? 'disabled' : ''}><b>Sandbox (suggested)</b><span>If someone breaks into the server, they get its folder and the internet. Not the rest of this device, nor other machines on your network.</span></button>
+        <button type="button" class="option ${v.isolation === 'process' ? 'on' : ''}" data-iso="process" ${off ? 'disabled' : ''}><b>Process</b><span>An ordinary program: it can reach everything ${esc(user)} can on this device, and your network.</span></button>
+      </div>
+      ${opts.locked ? `<p class="muted small" style="margin:8px 0 0">${esc(opts.locked)}</p>` : ''}
+      ${sup && !sup.ready ? `<p class="small iso-why" style="margin:8px 0 0">${esc(sup.why || 'Sandboxes don’t work on this device.')}</p>` : ''}
+      ${v.isolation === 'sandbox' && opts.network !== false ? `<label class="field">Address</label>
+        <select class="iso-own" ${opts.locked ? 'disabled' : ''}><option value="">The device’s own${own.address ? ` (${esc(own.address)})` : ''}</option><option value="1" ${v.own ? 'selected' : ''} ${own.ready || v.own ? '' : 'disabled'}>One of its own</option></select>
+        ${sup && sup.ready && !own.ready ? `<p class="muted small" style="margin:6px 0 0">An address of its own isn’t possible here: ${esc(own.why || '')}</p>` : ''}
+        ${v.own ? `<div class="form2">
+            <div><label class="field">IPv4 address</label><input type="text" class="iso-address mono" value="${esc(v.address)}" placeholder="${esc(like)}.21" spellcheck="false" ${opts.locked ? 'disabled' : ''}></div>
+            <div></div>
+          </div>
+          <p class="muted small" style="margin:6px 0 0">Pick one nothing else uses, outside the range your router hands out (its DHCP pool). Forward the server’s ports to this address on the router.</p>
+          <details class="iso-more" style="margin-top:10px" ${v.vlan || v.gateway ? 'open' : ''}><summary class="small">Advanced: a VLAN (DMZ)</summary>
+            <div class="form2">
+              <div><label class="field">VLAN number (empty: none)</label><input type="text" inputmode="numeric" class="iso-vlan mono" maxlength="4" value="${v.vlan || ''}" ${opts.locked ? 'disabled' : ''}></div>
+              <div><label class="field">Router’s address there (optional)</label><input type="text" class="iso-gateway mono" value="${esc(v.gateway)}" spellcheck="false" ${opts.locked ? 'disabled' : ''}></div>
+            </div>
+            <p class="muted small" style="margin:6px 0 0">Only if you’ve set that VLAN up on your router and switches. The guide has the steps for MikroTik.</p>
+          </details>
+          <div class="iso-allow"></div>` : ''}` : ''}`;
+    $$('[data-iso]', box).forEach((b) => (b.onclick = () => { v.isolation = b.dataset.iso; render(); changed(); }));
+    const pick = $('.iso-own', box);
+    if (pick) pick.onchange = () => { v.own = !!pick.value; render(); changed(); };
+    const bind = (s, f) => { const i = $(s, box); if (i) i.oninput = () => { f(i); allowNote(); changed(); }; };
+    bind('.iso-address', (i) => (v.address = i.value.trim()));
+    bind('.iso-gateway', (i) => (v.gateway = i.value.trim()));
+    bind('.iso-vlan', (i) => { i.value = i.value.replace(/\D/g, ''); v.vlan = Number(i.value) || 0; });
+    allowNote();
+  };
+  render();
+  const ready = sandboxSupport(opts.fp).then((s) => {
+    sup = s;
+    if (!v.isolation) v.isolation = s.ready ? 'sandbox' : 'process';
+    if (document.body.contains(box)) render();
+    changed();
+  });
+  const own = () => v.isolation === 'sandbox' && opts.network !== false && v.own;
+  return {
+    ready,
+    render,
+    get: () => ({ isolation: v.isolation || 'process', network: own() ? { address: v.address, gateway: v.gateway, vlan: v.vlan } : { address: '', gateway: '', vlan: 0 } }),
+    bad: () => {
+      if (!v.isolation) return 'One moment: asking the device whether it can make a sandbox.';
+      if (!own()) return null;
+      if (!v.address) return 'Give it an address, or choose the device’s own.';
+      if (!IPV4.test(v.address)) return `“${v.address}” isn’t an IPv4 address.`;
+      if (v.gateway && (!IPV4.test(v.gateway) || v.gateway.includes('/'))) return `“${v.gateway}” isn’t an IPv4 address.`;
+      if (v.vlan > 4094) return 'A VLAN is a number from 1 to 4094.';
+      return null;
+    },
+  };
+}
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\/(?:[89]|[12]\d|30))?$/;
+
+/** Asks before a sandboxed server becomes a process again. */
+const leaveSandbox = async (name, user) => (await choose('Run it without a sandbox?', `“${name}” can then reach everything ${user || 'its user'} can on this device, and your network. If someone broke into it while it was in the sandbox, what they left in its folder gets that reach too.`, [['x', 'Cancel'], ['yes', 'Run it as a process', 'danger']])) === 'yes';
 
 /* ---------------- an instance's settings ---------------- */
 function renderInstSettings(fp) {
@@ -196,6 +298,7 @@ function renderInstSettings(fp) {
       <p class="muted small" style="margin:0 0 8px">${g?.fixedPorts ? 'The device starts the server with these, whatever server.env says.' : 'Passed to the command as SATELLITE_PORT_<NAME> variables.'} The device won't start an instance whose ports another running instance uses.</p>
       <div class="i-ports"></div>
     </div>
+    ${has(c, 'sandbox') ? `<div class="card"><h3>Security</h3><div class="i-iso"></div></div>` : ''}
     ${limitsCardHtml(c, x)}
     <p class="muted small save-note" style="margin:0 0 16px">Saved, the name and switches apply at once; the command, user and ports at the next start.</p>
     <div class="card env-card">
@@ -212,12 +315,16 @@ function renderInstSettings(fp) {
     <div class="card"><h3>Remove</h3><div class="row"><button class="btn danger" data-act="delete">Delete this instance…</button><span class="muted small">It has to be stopped first.</span></div></div>
   </div>`;
   const others = (c.list || []).filter((o) => o.id !== id);
+  let saved = null;
   // what the form holds, to tell whether anything changed since it was opened or saved
   const formNow = () => JSON.stringify([
     $('.i-name', el).value.trim(), $('.i-id', el).value.trim(), $('.i-desc', el).value.trim(), $('.i-cmd', el).value.trim(), $('.i-ready', el).value.trim(),
-    full ? $('.i-user', el).value : '', $('.i-auto', el).checked, $('.i-crash', el).checked, !!$('.i-upd', el)?.checked, ports.get(), limits(),
+    full ? $('.i-user', el).value : '', $('.i-auto', el).checked, $('.i-crash', el).checked, !!$('.i-upd', el)?.checked, ports.get(), limits(), iso?.get(),
   ]);
   const limits = limitsCardWire($('.limits-card', el), c, () => refresh());
+  const isoBox = $('.i-iso', el);
+  const isoNow = { isolation: x.isolation || 'process', network: { address: '', gateway: '', vlan: 0, ...x.network } };
+  const iso = isoBox && isolationEditor(isoBox, { fp, value: isoNow, user: () => (full ? $('.i-user', el)?.value : null) || x.run_as, locked: instUp(c, id) || instState(c, id) === 'stopping' ? 'Stop it to change this. Its files stay as they are either way.' : null, onChange: () => { if (saved != null) { ports.check(); refresh(); } } });
   // the identity names the folder: a new one renames the folder (when it had the old name)
   const idInput = $('.i-id', el);
   const folderFollows = baseName(x.dir_shown) === x.id;
@@ -234,7 +341,6 @@ function renderInstSettings(fp) {
     idNote();
   });
   idNote();
-  let saved = null;
   let envSaved = null; // null until server.env has loaded (or if there's none)
   const ta = $('.env', el);
   const formDirty = () => saved != null && formNow() !== saved;
@@ -254,7 +360,7 @@ function renderInstSettings(fp) {
     // restarting is for server.env, which is read at start; only while it runs
     $('[data-sb=restart]', bar.el).hidden = !(envDirty() && instUp(c, id));
   };
-  const ports = portsEditor($('.i-ports', el), { ports: x.ports, fixed: !!g?.fixedPorts, others, suggest: () => req(fp, { op: 'suggest_ports', game: x.game }), onChange: () => refresh() });
+  const ports = portsEditor($('.i-ports', el), { ports: x.ports, fixed: !!g?.fixedPorts, others, apart: () => !!iso?.get().network.address, suggest: () => req(fp, { op: 'suggest_ports', game: x.game }), onChange: () => refresh() });
   saved = formNow();
   el.oninput = refresh;
   el.onchange = refresh;
@@ -281,6 +387,9 @@ function renderInstSettings(fp) {
   const saveForm = async () => {
     const bad = ports.bad();
     if (bad.length) { toast(bad[0], true); return false; }
+    const isoBad = iso?.bad();
+    if (isoBad) { toast(isoBad, true); return false; }
+    if (iso && isoNow.isolation === 'sandbox' && iso.get().isolation === 'process' && !(await leaveSandbox(x.name, full ? $('.i-user', el).value : x.run_as))) return false;
     const command = splitCommand($('.i-cmd', el).value.trim());
     if (!command.length) { toast('The command is needed.', true); return false; }
     // a new identity first (while stopped), renaming the folder with it
@@ -320,6 +429,7 @@ function renderInstSettings(fp) {
       update_on_start: $('.i-upd', el)?.checked ?? !!x.update_on_start,
       ports: ports.get(),
       limits: limits(),
+      ...(iso ? iso.get() : {}),
       id: curId,
       dir: curDir,
     };
@@ -329,6 +439,7 @@ function renderInstSettings(fp) {
       await req(fp, { op: 'update_instance', id: curId, spec });
       await req(fp, { op: 'set_server_options', instance: curId, autostart: spec.autostart, restart_on_crash: spec.restart_on_crash }, true).catch(() => {});
       saved = formNow();
+      if (iso) Object.assign(isoNow, iso.get());
       toast(instUp(c, id) ? 'Saved. Restart it to use the new command or ports.' : 'Saved');
       await loadStatus(fp);
       renderSidebar();
@@ -417,6 +528,7 @@ async function newInstanceDialog(fp, prefill = null) {
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-y>Create</button></div>`);
   m.el.classList.add('wide');
   let ports = null;
+  let iso = null;
   const body = $('.ni-body', m.el);
   // an install from Steam can come from any of the game's branches
   const picksBranch = () => GAMES[f.game].install === 'steam' && f.source === 'install' && has(c, 'install_branch');
@@ -455,10 +567,15 @@ async function newInstanceDialog(fp, prefill = null) {
       <div class="muted small n-id-note" style="margin-top:6px"></div>
       ${!g.install ? `<div class="form2"><div><label class="field">Command, from that folder</label><input type="text" class="n-cmd mono" value="${esc(f.cmd || '')}" placeholder="./run.sh" spellcheck="false"></div><div><label class="field">A line it prints once it's ready (optional)</label><input type="text" class="n-ready" value="${esc(f.ready || '')}" placeholder="Server started"></div></div>
         <p class="muted small" style="margin:4px 0 0">A folder that isn't there yet is made empty: put the server into it with Files.</p>` : ''}
+      ${has(c, 'sandbox') ? '<label class="field">Security</label><div class="n-iso"></div>' : ''}
       <label class="field">Ports</label><div class="n-ports"></div>
       <div class="toggles"><label class="switch"><input type="checkbox" class="n-auto" ${f.autostart ? 'checked' : ''}> Start when the device starts</label><label class="switch"><input type="checkbox" class="n-crash" ${f.crash !== false ? 'checked' : ''}> Restart after a crash</label>${f.game === 'rust' && has(c, 'update_on_start') ? `<label class="switch"><input type="checkbox" class="n-upd" ${f.updateOnStart ? 'checked' : ''}> Check for updates before starting</label>` : ''}</div>`;
+    // (the choice is kept while the rest is drawn again)
+    if (iso) f.iso = iso.get();
+    const isoBox = $('.n-iso', body);
+    iso = isoBox && isolationEditor(isoBox, { fp, value: f.iso, user: () => (full ? f.runAs : c.agentUser), onChange: () => ports?.check() });
     const old = ports?.get();
-    ports = portsEditor($('.n-ports', body), { ports: old && f.portsGame === f.game ? old : f.ports && f.portsGame === f.game ? f.ports : g.ports, fixed: g.fixedPorts, others: c.list || [], suggest: () => req(fp, { op: 'suggest_ports', game: f.game }) });
+    ports = portsEditor($('.n-ports', body), { ports: old && f.portsGame === f.game ? old : f.ports && f.portsGame === f.game ? f.ports : g.ports, fixed: g.fixedPorts, others: c.list || [], apart: () => !!iso?.get().network.address, suggest: () => req(fp, { op: 'suggest_ports', game: f.game }) });
     f.portsGame = f.game;
     $('.n-name', body).oninput = (e) => {
       f.name = e.target.value;
@@ -497,7 +614,7 @@ async function newInstanceDialog(fp, prefill = null) {
     if (br) br.onchange = () => (f.branch = br.value);
     const brs = $('[data-branches]', body);
     if (brs) brs.onclick = () => loadBranches();
-    if (u) u.onchange = () => { f.runAs = u.value; if (!f.locTouched) { f.loc = defaultLocation(c, home()); const l = $('.n-loc', body); if (l) l.value = f.loc; } idNote(); };
+    if (u) u.onchange = () => { f.runAs = u.value; if (!f.locTouched) { f.loc = defaultLocation(c, home()); const l = $('.n-loc', body); if (l) l.value = f.loc; } idNote(); iso?.render(); };
     $$('[data-src]', body).forEach((b) => (b.onclick = () => { keep(); f.source = b.dataset.src; render(); }));
     const pick = $('[data-pkg]', body);
     if (pick) pick.onclick = async () => {
@@ -553,13 +670,16 @@ async function newInstanceDialog(fp, prefill = null) {
     if (full && !runAs) return err('Choose the user it runs as.');
     const bad = ports.bad();
     if (bad.length) return err(bad[0]);
+    if (iso?.bad()) return err(iso.bad());
     if (!g.install && !f.cmd) return err('The command is needed.');
     if (g.install === 'package' && f.source === 'install' && !f.pkg) return err('Choose the package first.');
     const spec = {
       id: f.identity, name, game: f.game, dir, command: g.install ? [g.command] : splitCommand(f.cmd), run_as: runAs,
       autostart: !!f.autostart, restart_on_crash: f.crash !== false, ready_line: (g.install ? g.ready : f.ready) || null, ports: ports.get(), description: null,
       branch: picksBranch() && f.branch !== 'public' ? f.branch || '' : '', update_on_start: f.game === 'rust' && !!f.updateOnStart,
+      ...(iso ? iso.get() : {}),
     };
+    f.iso = iso?.get();
     if (g.install && f.source === 'install') {
       // downloading or unpacking takes a while: it goes on in the background, with its own progress
       f.ports = spec.ports;
@@ -856,6 +976,7 @@ async function transferDialog(fp, id, move) {
   if (first) sel.value = first.d.fingerprint;
   else { $('[data-y]', m.el).disabled = true; }
   let ports = null;
+  let iso = null;
   let users = [];
   const form = async () => {
     const tfp = sel.value;
@@ -877,7 +998,10 @@ async function transferDialog(fp, id, move) {
         <div><label class="field">Runs as</label>${tfull ? `<select class="t-user">${users.map((u) => `<option ${u.name === runAs ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : `<input type="text" value="${esc(t.agentUser || '')}" disabled>`}</div>
       </div>
       <div class="muted small t-id-note" style="margin-top:6px"></div>
+      ${has(t, 'sandbox') ? '<label class="field">Security there</label><div class="t-iso"></div>' : x.isolation === 'sandbox' ? `<div class="warn" style="margin-top:12px">The agent on ${esc(t.info.name)} is older, and would run it without a sandbox. Update it first to keep the sandbox.</div>` : ''}
       <label class="field">Ports there</label><div class="t-ports"></div>`;
+    const isoBox = $('.t-iso', box);
+    iso = isoBox && isolationEditor(isoBox, { fp: tfp, value: x.isolation === 'process' ? { isolation: 'process' } : null, user: () => $('.t-user', box)?.value || t.agentUser, network: false });
     const loc = $('.t-loc', box);
     const note = identityField($('.t-id', box), $('.t-id-note', box), (v) => identityProblem(t, v) || `Its folder there: ${loc.value.trim().replace(/\/+$/, '')}/${v}`, $('.t-name', box));
     loc.oninput = note;
@@ -910,6 +1034,9 @@ async function transferDialog(fp, id, move) {
       run_as: t.info.mode === 'full' ? $('.t-user', m.el).value : t.agentUser || '',
       autostart: false, restart_on_crash: x.restart_on_crash, ready_line: x.ready_line, ports: ports.get(), description: x.description,
     };
+    if (iso?.bad()) return err(iso.bad());
+    if (iso) spec.isolation = iso.get().isolation;
+    if (iso && x.isolation === 'sandbox' && spec.isolation === 'process' && !(await leaveSandbox(x.name, spec.run_as))) return;
     const addrs = addrsOf(tfp);
     if (!addrs.length) return err(`This manager doesn't know an address for ${t.info.name}.`);
     const token = randomToken();

@@ -46,6 +46,9 @@ impl Throttle {
 
 type Tx = mpsc::Sender<Frame>;
 
+/// Where the manager puts a new agent before there are any instances (their folder is where it goes otherwise).
+const EARLY_UPDATE: &str = "/.satellite-agent-update";
+
 struct Upload {
     file: tokio::fs::File,
     part: std::path::PathBuf,
@@ -83,6 +86,7 @@ where
         known: agent.state.is_trusted(&manager_fp),
         just_paired: false,
         user: None,
+        login_mark: None,
         pending: None,
         streams: HashMap::new(),
         uploads: HashMap::new(),
@@ -96,13 +100,37 @@ where
 
     // Unauthenticated connections get 2 minutes; then they must have logged in.
     let deadline = Instant::now() + Duration::from_secs(120);
-    let result = loop {
-        let timeout = if c.user.is_some() { Duration::from_secs(3600 * 24 * 365) } else { deadline.saturating_duration_since(Instant::now()) };
-        let f = match tokio::time::timeout(timeout, read_frame(&mut rd)).await {
-            Err(_) => break Ok(()),
-            Ok(Err(_)) => break Ok(()),
-            Ok(Ok(f)) => f,
+    let mut look = tokio::time::interval(Duration::from_secs(2));
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let result = 'conn: loop {
+        let f = {
+            // (kept across the looks: a frame can be half read)
+            let next = read_frame(&mut rd);
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    f = &mut next => match f {
+                        Ok(f) => break f,
+                        Err(_) => break 'conn Ok(()),
+                    },
+                    _ = look.tick() => {
+                        if c.user.is_none() && c.peer.is_none() && Instant::now() > deadline {
+                            break 'conn Ok(());
+                        }
+                        // unpaired, or the password changed, since it logged in
+                        if let Some(why) = c.ended() {
+                            agent.state.audit(&c.who(), &format!("connection ended: {why}"));
+                            let _ = c.tx.send(Frame::Msg(Msg::Error { msg: why.into() })).await;
+                            break 'conn Ok(());
+                        }
+                    }
+                }
+            }
         };
+        if let Some(why) = c.ended() {
+            let _ = c.tx.send(Frame::Msg(Msg::Error { msg: why.into() })).await;
+            break Ok(());
+        }
         if let Err(e) = c.on_frame(f).await {
             let _ = c.tx.send(Frame::Msg(Msg::Error { msg: e.to_string() })).await;
             break Err(e);
@@ -124,7 +152,10 @@ struct Conn {
     known: bool,
     just_paired: bool,
     user: Option<String>,
-    pending: Option<DevicePending>,
+    /// The account as it was at login (see State::login_mark): when it changes, this login is over.
+    login_mark: Option<String>,
+    /// A pairing in progress: the code it was started with, and the tries left after it.
+    pending: Option<(DevicePending, String, u32)>,
     streams: HashMap<u32, Stream>,
     uploads: HashMap<u32, Upload>,
     /// Files being sent to the manager.
@@ -149,6 +180,69 @@ impl Conn {
 
     fn who(&self) -> String {
         format!("{}@{} ({})", self.user.as_deref().unwrap_or("-"), self.ip, satellite_proto::short_fp(&self.manager_fp))
+    }
+
+    /// Why this connection can't go on, if so: its manager was unpaired, or its account's password changed.
+    fn ended(&self) -> Option<&'static str> {
+        if self.known && !self.state().is_trusted(&self.manager_fp) {
+            return Some("this manager was unpaired on the device");
+        }
+        match &self.user {
+            Some(u) if self.state().login_mark(u) != self.login_mark => Some("the password was changed: log in again"),
+            _ => None,
+        }
+    }
+
+    fn logged_in(&mut self, user: String) {
+        self.login_mark = self.state().login_mark(&user);
+        self.user = Some(user);
+    }
+
+    /// Until setup is finished the agent is root, whatever mode will be chosen: a manager then only gets what setup
+    /// needs, or it could take full-system mode without the device's say-so.
+    fn allowed_before_setup(&self, op: &Op) -> anyhow::Result<()> {
+        if self.agent.cfg.mode.is_some() {
+            return Ok(());
+        }
+        let user_ok = |user: &str| match crate::setup::list_users().iter().any(|u| u.name == user) {
+            true => Ok(()),
+            false => Err(anyhow::anyhow!("{user} isn't an ordinary account on this device")),
+        };
+        match op {
+            Op::Info | Op::ListUsers | Op::ListDir { .. } | Op::FixPageSize | Op::Power { .. } | Op::SetupApply { .. } | Op::ChangePassword { .. } | Op::StopJob { .. } => Ok(()),
+            // only looking, at the agent's own things
+            Op::ListInstances | Op::SandboxSupport | Op::ServerStatus { .. } | Op::GetServerOptions { .. } | Op::Stats { .. } | Op::StatsHistory { .. } | Op::GetHistorySettings | Op::ListSchedules | Op::GetAlertSettings | Op::ListAlerts { .. } | Op::ListLogs { .. } | Op::ReadLog { .. } | Op::SearchLogs { .. } | Op::Diagnostics => Ok(()),
+            // signed builds only, and only newer ones
+            Op::AgentUpdateCheck { .. } | Op::AgentUpdateDownload { .. } => Ok(()),
+            Op::AgentUpdateInstall { path, .. } if std::path::Path::new(path) == std::path::Path::new(EARLY_UPDATE) => Ok(()),
+            Op::MakeDir { path } => {
+                // (one that's there is fine: nothing happens then)
+                let p = self.files().resolve_new_tree(path)?;
+                if p.is_dir() { Ok(()) } else { crate::setup::place_for_setup(&p) }
+            }
+            Op::InstallPackage { archive, dest_parent, user, .. } => {
+                user_ok(user)?;
+                crate::setup::place_for_setup(&self.files().resolve(archive, true)?)?;
+                crate::setup::place_for_setup(&self.files().resolve_new_tree(dest_parent)?)
+            }
+            Op::InstallRustServer { dir, user, .. } => {
+                user_ok(user)?;
+                crate::setup::place_for_setup(&self.files().resolve_new_tree(dir)?)
+            }
+            _ => anyhow::bail!("finish setup first"),
+        }
+    }
+
+    /// Until setup is finished, only packages (and a new agent, whose signature is checked) can be sent.
+    fn before_setup_only_here(&self, dest: &std::path::Path) -> anyhow::Result<()> {
+        if self.agent.cfg.mode.is_some() || dest == std::path::Path::new(EARLY_UPDATE) {
+            return Ok(());
+        }
+        let name = dest.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if !(name.ends_with(".tar.gz") || name.ends_with(".tgz")) || dest.exists() && !dest.is_file() {
+            anyhow::bail!("until setup is finished, only a server package (.tar.gz) can be sent");
+        }
+        crate::setup::place_for_setup(dest)
     }
 
     fn close(&mut self) {
@@ -280,29 +374,31 @@ impl Conn {
                     self.send(Msg::PairDone { ok: false, msg: format!("too many attempts: wait {w} s") }).await;
                     return Ok(());
                 }
-                let Some(p) = self.state().pairing() else {
+                // counted now, not when it turns out wrong: the reply already lets the other side check its guess
+                let Some((code, left)) = self.state().pairing_try()? else {
                     self.send(Msg::PairDone { ok: false, msg: "pairing isn't open on this device. On the device, run:  sudo satellite-agent pair".into() }).await;
                     return Ok(());
                 };
-                let (reply, mac, pending) = device_respond(&p.code, &spake, &self.agent.identity.fingerprint, &self.manager_fp)?;
-                self.pending = Some(pending);
+                self.agent.throttle.fail(self.ip);
+                let (reply, mac, pending) = device_respond(&code, &spake, &self.agent.identity.fingerprint, &self.manager_fp)?;
+                self.pending = Some((pending, code, left));
                 self.send(Msg::PairReply { spake: reply, mac }).await;
             }
             Msg::PairConfirm { mac } => {
-                let Some(pending) = self.pending.take() else { anyhow::bail!("no pairing in progress") };
+                let Some((pending, code, left)) = self.pending.take() else { anyhow::bail!("no pairing in progress") };
                 if pending.confirm(&mac, &self.agent.identity.fingerprint, &self.manager_fp) {
+                    if !self.state().pairing_take(&code) {
+                        self.send(Msg::PairDone { ok: false, msg: "that code was used or ran out meanwhile: make a new one on the device (sudo satellite-agent pair)".into() }).await;
+                        return Ok(());
+                    }
                     self.state().add_manager(&self.manager_fp, &self.client_name)?;
-                    self.state().pairing_used();
                     self.agent.throttle.ok(self.ip);
                     self.known = true;
                     self.just_paired = true;
                     self.state().audit(&self.who(), &format!("paired manager '{}'", self.client_name));
                     self.send(Msg::PairDone { ok: true, msg: "paired".into() }).await;
                 } else {
-                    self.agent.throttle.fail(self.ip);
-                    let n = self.state().pairing_failed().unwrap_or(crate::state::MAX_PAIR_FAILURES);
                     self.state().audit(&self.who(), "pairing failed: wrong code");
-                    let left = crate::state::MAX_PAIR_FAILURES.saturating_sub(n);
                     let msg = if left == 0 { "wrong code. Too many wrong codes: make a new one on the device (sudo satellite-agent pair)".to_string() } else { format!("wrong code ({left} tries left)") };
                     self.send(Msg::PairDone { ok: false, msg }).await;
                 }
@@ -312,9 +408,12 @@ impl Conn {
                     anyhow::bail!("not logged in");
                 }
                 let r: anyhow::Result<Upload> = async {
-                    let dest = self.files().resolve(&path, false)?;
-                    let part = dest.with_file_name(format!(".{}.part", dest.file_name().unwrap_or_default().to_string_lossy()));
-                    let file = tokio::fs::File::create(&part).await?;
+                    let dest = self.files().resolve_to_write(&path, false)?;
+                    self.before_setup_only_here(&dest)?;
+                    // in a user's folder, as that user; the name can't be guessed, so nothing waits there
+                    let part = dest.with_file_name(crate::own::part_name(&dest.file_name().unwrap_or_default().to_string_lossy()));
+                    let file = crate::own::as_owner(dest.parent().unwrap_or(std::path::Path::new("/")), || std::fs::OpenOptions::new().write(true).create_new(true).open(&part)).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+                    let file = tokio::fs::File::from_std(file);
                     Ok(Upload { file, part, dest, size, got: 0, hash: Sha256::new() })
                 }
                 .await;
@@ -337,15 +436,8 @@ impl Conn {
                 } else if got != sha256.to_lowercase() {
                     (false, "the file arrived damaged (checksum mismatch)".into())
                 } else {
-                    match tokio::fs::rename(&u.part, &u.dest).await {
-                        Ok(()) => {
-                            // the file belongs to whoever owns the folder it landed in
-                            if let Some(md) = u.dest.parent().and_then(|p| std::fs::metadata(p).ok()) {
-                                use std::os::unix::fs::MetadataExt;
-                                let _ = std::os::unix::fs::chown(&u.dest, Some(md.uid()), Some(md.gid()));
-                            }
-                            (true, self.files().shown(&u.dest))
-                        }
+                    match crate::own::as_owner(u.dest.parent().unwrap_or(std::path::Path::new("/")), || std::fs::rename(&u.part, &u.dest)) {
+                        Ok(()) => (true, self.files().shown(&u.dest)),
                         Err(e) => (false, e.to_string()),
                     }
                 };
@@ -423,12 +515,12 @@ impl Conn {
                 let st = self.agent.clone();
                 let (u, p) = (user.clone(), password);
                 tokio::task::spawn_blocking(move || st.state.set_password(&u, &p)).await??;
-                self.user = Some(user.clone());
+                self.logged_in(user);
                 self.state().audit(&self.who(), "created the account");
                 self.after_login().await;
             }
             Msg::Login { user, password } => {
-                if !self.known {
+                if !self.known || !self.state().is_trusted(&self.manager_fp) {
                     anyhow::bail!("this manager isn't paired with this device");
                 }
                 if let Some(w) = self.agent.throttle.wait(self.ip) {
@@ -440,7 +532,7 @@ impl Conn {
                 let ok = tokio::task::spawn_blocking(move || st.state.check_password(&u, &p)).await?;
                 if ok {
                     self.agent.throttle.ok(self.ip);
-                    self.user = Some(user);
+                    self.logged_in(user);
                     self.state().audit(&self.who(), "logged in");
                     self.after_login().await;
                 } else {
@@ -599,6 +691,7 @@ impl Conn {
 
     async fn op(&mut self, op: Op) -> anyhow::Result<serde_json::Value> {
         let who = self.who();
+        self.allowed_before_setup(&op)?;
         Ok(match op {
             Op::Info => serde_json::to_value(self.agent.info())?,
             Op::ServerStatus { instance } => serde_json::to_value(self.server(&instance)?.status())?,
@@ -657,8 +750,7 @@ impl Conn {
                 let made = match self.files().new_dir(&spec.dir) {
                     Ok(p) => {
                         if crate::pty::is_root() && !spec.run_as.is_empty() {
-                            let (u, g) = crate::setup::owner_ids(&spec.run_as)?;
-                            let _ = std::os::unix::fs::chown(&p, Some(u), Some(g));
+                            crate::own::folder_for(&p, crate::setup::owner_ids(&spec.run_as)?)?;
                         }
                         Some(p)
                     }
@@ -706,15 +798,17 @@ impl Conn {
                 self.state().audit(&who, &format!("copying instance {id} to {dir}"));
                 self.spawn_job(move |files, emit, stop| {
                     let _hold = hold;
-                    let to = files.new_dir(&dir)?;
-                    // new_dir made the folder; copy_tree wants to make it itself
-                    std::fs::remove_dir(&to)?;
-                    let from = src.dir();
+                    let mut spec = src.spec();
+                    let to = files.free_dir(&dir)?;
+                    let from = src.dir().canonicalize()?;
+                    let whose = if crate::pty::is_root() { Some(crate::setup::owner_ids(&spec.run_as)?) } else { None };
+                    // the folder is made for the server's user, who then fills it
+                    crate::own::make_dirs(&to, whose)?;
                     let total = crate::fileops::tree_size(&from).max(1);
                     let mut done = 0u64;
                     let mut last = Instant::now();
                     emit(JobEvent { line: Some(format!("Copying {} ({} MB)", src.name(), total / 1_000_000)), ..Default::default() });
-                    let r = crate::fileops::copy_tree(&from, &to, &mut |n| {
+                    let r = crate::fileops::copy_into(&from, &to, (whose, whose), &mut |n| {
                         done += n;
                         if last.elapsed() > Duration::from_millis(300) {
                             last = Instant::now();
@@ -722,28 +816,26 @@ impl Conn {
                         }
                     }, stop);
                     if let Err(e) = r {
-                        let _ = std::fs::remove_dir_all(&to);
+                        let _ = crate::files::remove_tree(&to);
                         return Err(e);
-                    }
-                    let mut spec = src.spec();
-                    if nix::unistd::geteuid().is_root() && !spec.run_as.is_empty() {
-                        let (uid, gid) = crate::setup::owner_ids(&spec.run_as)?;
-                        crate::setup::chown_tree(&to, uid, gid);
                     }
                     spec.id = identity;
                     spec.name = name;
                     spec.dir = to.to_string_lossy().into();
                     spec.ports = ports;
+                    // (an address is only one server's)
+                    spec.network = Default::default();
                     spec.autostart = false;
                     match crate::instances::reg().create(spec) {
                         Ok(s) => Ok(serde_json::to_value(s)?),
                         Err(e) => {
-                            let _ = std::fs::remove_dir_all(&to);
+                            let _ = crate::files::remove_tree(&to);
                             Err(e)
                         }
                     }
                 })
             }
+            Op::SandboxSupport => tokio::task::spawn_blocking(crate::sandbox::support).await?,
             Op::SuggestPorts { game } => serde_json::to_value(crate::instances::reg().suggest_ports(&game)?)?,
             // ---- agent updates ----
             Op::AgentUpdateCheck { repo } => tokio::task::spawn_blocking(move || crate::update::check(&repo)).await??,
@@ -768,7 +860,7 @@ impl Conn {
                 let v = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
                     let data = std::fs::read(&p)?;
                     let r = crate::update::stage(&state_dir, &data, &signature);
-                    let _ = std::fs::remove_file(&p);
+                    let _ = crate::files::remove_tree(&p);
                     r
                 })
                 .await??;
@@ -981,6 +1073,8 @@ impl Conn {
                     }
                 }
                 crate::games::check_ports(&spec.ports)?;
+                // said now, not when all of it has arrived
+                crate::sandbox::check(&spec)?;
                 if !spec.id.is_empty() {
                     crate::instances::reg().identity_free(&spec.id)?;
                 }
@@ -1029,7 +1123,15 @@ impl Conn {
                 }
                 serde_json::Value::Null
             }
-            Op::ListDir { path } => self.files().list(&path)?,
+            Op::ListDir { path } => match self.agent.cfg.mode {
+                Some(_) => self.files().list(&path)?,
+                // not with root's eyes until setup is finished: as whoever the place belongs to, or as nobody
+                None => {
+                    let p = self.files().resolve(&path, true)?;
+                    let whose = crate::own::owner_of(&p).filter(|(uid, _)| crate::setup::list_users().iter().any(|u| u.uid == *uid));
+                    crate::own::as_user(whose.unwrap_or((65534, 65534)), || self.files().list(&path))?
+                }
+            },
             Op::ReadText { path } => self.files().read_text(&path)?,
             Op::WriteText { path, text, expect_mtime_ms } => {
                 let r = self.files().write_text(&path, &text, expect_mtime_ms)?;
@@ -1173,6 +1275,8 @@ impl Conn {
                 }
                 let st = self.agent.clone();
                 tokio::task::spawn_blocking(move || st.state.set_password(&user, &new)).await??;
+                // this login goes on; every other one ends
+                self.login_mark = self.state().login_mark(&self.user.clone().unwrap_or_default());
                 self.state().audit(&who, "changed password");
                 serde_json::Value::Null
             }

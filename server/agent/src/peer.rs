@@ -71,16 +71,17 @@ impl Receiving {
         // spec.dir is already the real path (checked against the allowed folders by PeerReceive)
         let _ = files;
         let dir = std::path::PathBuf::from(&spec.dir);
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            anyhow::bail!("{} already exists", dir.display());
         }
-        std::fs::create_dir(&dir).map_err(|e| anyhow::anyhow!("can't make {}: {e}", dir.display()))?;
-        let mut child = tokio::process::Command::new("tar")
-            .arg("-xf")
-            .arg("-")
-            .arg("-C")
-            .arg(&dir)
-            .arg("--no-same-owner")
+        // the folder is made for the instance's user, who then unpacks into it
+        let ids = if crate::pty::is_root() { Some(crate::setup::owner_ids(&spec.run_as)?) } else { None };
+        crate::own::make_dirs(&dir, ids)?;
+        let mut cmd = tokio::process::Command::new("tar");
+        crate::own::command_as(&mut cmd, ids);
+        let mut child = cmd
+            .args(["-x", "-f", "-", "--no-same-owner"])
+            .current_dir(&dir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -112,11 +113,6 @@ impl Receiving {
             if hex::encode(self.hash.clone().finalize()) != sha256 {
                 anyhow::bail!("the folder arrived damaged (checksum mismatch)");
             }
-            if nix::unistd::geteuid().is_root() && !self.spec.run_as.is_empty() {
-                let (uid, gid) = crate::setup::owner_ids(&self.spec.run_as)?;
-                let d = self.dir.clone();
-                tokio::task::spawn_blocking(move || crate::setup::chown_tree(&d, uid, gid)).await?;
-            }
             let mut spec = self.spec.clone();
             spec.dir = self.dir.to_string_lossy().into();
             spec.autostart = false;
@@ -132,7 +128,7 @@ impl Receiving {
     /// Gives up: stops tar and removes what arrived.
     pub fn abort(&mut self) {
         let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = crate::files::remove_tree(&self.dir);
     }
 }
 
@@ -176,7 +172,9 @@ pub async fn send(agent: Arc<Agent>, server: Arc<Server>, files: Files, to_addrs
     write_frame(&mut wr, &Frame::Msg(Msg::PeerHello { token, bytes: total })).await?;
 
     // the folder as a tar stream
-    let mut tar = tokio::process::Command::new("tar")
+    let mut cmd = tokio::process::Command::new("tar");
+    crate::own::command_as(&mut cmd, if crate::pty::is_root() { Some(crate::mods::owner(&server)?) } else { None });
+    let mut tar = cmd
         .arg("-cf")
         .arg("-")
         .arg("-C")

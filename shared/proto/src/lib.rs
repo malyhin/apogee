@@ -148,6 +148,9 @@ pub struct AgentInfo {
     /// "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics".
     #[serde(default)]
     pub features: Vec<String>,
+    /// Until setup is finished: full-system mode was allowed on the device (`sudo satellite-agent allow-full`).
+    #[serde(default)]
+    pub full_allowed: bool,
     /// The last agent update: {"from", "to", "at", "rolled_back"} (none since install: null).
     #[serde(default)]
     pub last_update: Option<serde_json::Value>,
@@ -190,6 +193,9 @@ pub enum Op {
     CopyInstance { id: String, name: String, dir: String, ports: Vec<Port>, #[serde(default)] identity: String },
     /// Free ports for a new instance of `game`: not used by another instance and free on the device.
     SuggestPorts { game: String },
+    /// Whether instances can run in a sandbox here, and have addresses of their own: { ready, why, own_address:
+    /// { ready, why, device, address, prefix, gateway, allowed: [{ from, to, vlan }] or null (any) } }.
+    SandboxSupport,
     // ---- agent updates (signed builds only; see the agent's update.rs) ----
     /// Is there a newer agent on GitHub? `repo`: "owner/name" (default: the one this agent was built from).
     AgentUpdateCheck { #[serde(default)] repo: String },
@@ -383,6 +389,35 @@ pub struct InstanceSpec {
     /// Backups kept for it (the oldest automatic ones go first; 0: all kept).
     #[serde(default = "default_keep_backups")]
     pub keep_backups: u32,
+    /// How it's kept apart from the device. It changes only while the instance is stopped.
+    #[serde(default)]
+    pub isolation: Isolation,
+    /// In a sandbox: the device's own network address, or one of its own.
+    #[serde(default)]
+    pub network: Network,
+}
+
+/// What a server can reach.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolation {
+    /// An ordinary program of its user: whatever that user can reach, and the network.
+    #[default]
+    Process,
+    /// Its own folder and the internet; not the rest of the device, nor the other machines on the network.
+    Sandbox,
+}
+
+/// A sandboxed server's place on the network. Nothing set: it shares the device's address.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Network {
+    /// An IPv4 address of its own, "192.168.88.21" (or with the network's size, "192.168.20.21/24"); "": the device's.
+    pub address: String,
+    /// The router there; "": the device's own router, or on a VLAN the network's first address.
+    pub gateway: String,
+    /// The VLAN it's on (0: the device's own network): a DMZ is one the router keeps apart from the rest.
+    pub vlan: u16,
 }
 
 fn default_keep_backups() -> u32 {
@@ -425,6 +460,8 @@ pub struct SetupServer {
     pub game: String,
     #[serde(default)]
     pub ports: Vec<Port>,
+    #[serde(default)]
+    pub isolation: Isolation,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -716,11 +753,21 @@ mod tests {
             r#"{"op":"mods_install","instance":"a"}"#,
             r#"{"op":"set_mods_settings","instance":"a","changes":{"Watchers.ScriptWatchers":false}}"#,
             r#"{"op":"plugin_action","instance":"a","file":"Kits.cs","action":"reload"}"#,
+            r#"{"op":"sandbox_support"}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }
     }
     
+
+    /// Instances saved by an earlier agent, or sent by an earlier manager, stay what they were.
+    #[test]
+    fn instances_without_isolation_are_processes() {
+        let old: InstanceSpec = serde_json::from_str(r#"{"name":"a","game":"rust","dir":"/srv/a","command":["./start.sh"]}"#).unwrap();
+        assert!(old.isolation == Isolation::Process && old.network == Network::default());
+        let new: InstanceSpec = serde_json::from_str(r#"{"name":"a","game":"rust","dir":"/srv/a","command":["./start.sh"],"isolation":"sandbox","network":{"address":"192.168.88.21"}}"#).unwrap();
+        assert!(new.isolation == Isolation::Sandbox && new.network.address == "192.168.88.21" && new.network.vlan == 0);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn frames_round_trip() {
