@@ -139,7 +139,7 @@ the SHA-256 GitHub gives. The answers name the `framework` so that others can be
 
 | Op | Answer |
 |---|---|
-| `mods_status {instance}` | `{supported, framework, version, enabled, loaded, oxide}`. `framework`: null or "carbon". `enabled`: the server starts with it. `loaded`: whether the running server has it (null: not running, or not ready to say). `oxide`: Oxide is there, so Carbon can't be installed. |
+| `mods_status {instance}` | `{supported, framework, version, enabled, loaded, oxide, problem}`. `framework`: null or "carbon". `enabled`: the server starts with it. `loaded`: whether the running server has it (null: not running, or not ready to say). `oxide`: Oxide is there, so Carbon can't be installed. `problem`: why it can't, if the device knows already (that, no `RustDedicated` in the folder, or a branch without a build). |
 | `mods_check {instance}` | `{installed, latest, protocol, update_available}` |
 | `mods_install {instance, backup_first?}` *job* | Installs, updates or repairs. Downloads and checks first; only then stops a running server, and starts it again. Plugins, data and settings are never replaced. Result `{from, to, loaded}`. |
 | `mods_remove {instance, everything?, backup_first?}` *job* | To the trash; with `everything` the plugins, their data and settings too. Result `{items: [{from, to}]}`. |

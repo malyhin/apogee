@@ -586,7 +586,9 @@ impl Conn {
         });
         let fut = work(emit);
         tokio::spawn(async move {
-            let ev = match fut.await {
+            // in a task of its own: if it breaks, the manager hears that too, and doesn't wait for ever
+            let r = tokio::spawn(fut).await.unwrap_or_else(|e| Err(anyhow::anyhow!("something went wrong on the device: {e}")));
+            let ev = match r {
                 Ok(v) => JobEvent { id, done: true, ok: true, result: Some(v), ..Default::default() },
                 Err(e) => JobEvent { id, done: true, ok: false, line: Some(e.to_string()), ..Default::default() },
             };
@@ -891,7 +893,7 @@ impl Conn {
             Op::ModsCheck { instance } => crate::mods::check(&self.server(&instance)?).await?,
             Op::ModsInstall { instance, backup_first } => {
                 let s = self.server(&instance)?;
-                crate::mods::need_rust(&s)?;
+                crate::mods::can_install(&s).await?;
                 self.state().audit(&who, &format!("installing Carbon in {}", s.id));
                 let state_dir = self.agent.cfg.state_dir.clone();
                 self.spawn_task(move |emit| async move { crate::mods::install(&s, &state_dir, backup_first, emit).await })

@@ -136,6 +136,7 @@ function carbonCard(c, x, m) {
       <p style="margin:0 0 8px">Plugins for this server: kits, teleports, new game modes and more.</p>
       <p class="muted small" style="margin:0 0 12px">Carbon is a free modding framework by the Carbon community (carbonmod.gg), not a part of Apogee. It also runs most plugins made for Oxide. The device downloads it from Carbon’s GitHub releases and checks it; it adds a <span class="mono">carbon</span> folder and changes none of the game’s files. It lists the server as modded, which Facepunch asks of servers whose plugins change the game.</p>
       ${s.oxide ? `<div class="note">Oxide is installed here, and the two can’t run together. To switch: delete the <span class="mono">Oxide.*.dll</span> files in <span class="mono">RustDedicated_Data/Managed</span>, run a game update (it puts the game’s own files back), then install Carbon.</div>`
+        : s.problem ? `<div class="note">Carbon can’t be installed here: ${esc(s.problem)}.</div>`
         : `<button class="btn primary" data-act="install" ${b ? 'disabled' : ''}>Install Carbon…</button>`}
       ${busy}</div>`;
   }

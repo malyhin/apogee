@@ -517,11 +517,11 @@ async function newInstanceDialog(fp, prefill = null) {
     try {
       const { job } = await req(fp, { op: 'rust_branches', user: full ? f.runAs : c.agentUser || '' }, true);
       const r = await new Promise((resolve, reject) => {
-        c.jobs[job] = (e) => {
+        followJob(c, job, (e) => {
           const note = $('.n-branch-note', body);
           if (e.line && !e.done && note) note.textContent = e.line;
           if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-        };
+        });
       });
       f.branches = c.rustBranches = r.branches;
     } catch (e) { f.branchesErr = `Couldn't list the branches: ${e}`; }
@@ -616,12 +616,12 @@ async function runInstall(t) {
   const step = (phase) => { t.phase = phase; t.progress = null; taskLog(t, phase); taskChanged(t, true); };
   const follow = (job) => new Promise((resolve, reject) => {
     t.job = job;
-    c.jobs[job] = (e) => {
+    followJob(c, job, (e) => {
       if (e.progress != null) t.progress = e.progress;
       if (e.line) taskLog(t, e.line);
       taskChanged(t);
       if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-    };
+    });
   });
   try {
     if (g.install === 'package') {

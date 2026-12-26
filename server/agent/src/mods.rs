@@ -152,13 +152,34 @@ async fn loaded(s: &Server) -> Option<bool> {
     }
 }
 
-/// { supported, installed, version, enabled, loaded, oxide }.
+/// Why Carbon can't be installed in this folder, as far as the device can tell by itself.
+fn obstacle(dir: &Path, branch: &str) -> Option<String> {
+    if !crate::setup::is_native_rust(dir) {
+        return Some(format!("there's no Rust server in {}: RustDedicated has to be right in the instance's folder. Install the game there, or change the folder in Settings", dir.display()));
+    }
+    if has_oxide(dir) {
+        return Some("Oxide is installed here, and the two can't run together. Delete the Oxide.*.dll files in RustDedicated_Data/Managed, run a game update (it puts the game's own files back), then install Carbon".into());
+    }
+    tags(branch).err().map(|e| e.to_string())
+}
+
+/// Refuses an install that can't work, before anything starts.
+pub async fn can_install(s: &Server) -> anyhow::Result<()> {
+    need_rust(s)?;
+    let (dir, branch) = (s.dir(), s.spec().branch);
+    match on_disk(owner(s)?, move || Ok(obstacle(&dir, &branch))).await? {
+        Some(why) => anyhow::bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
+/// { supported, framework, version, enabled, loaded, oxide, problem }.
 pub async fn status(s: &Arc<Server>) -> anyhow::Result<Value> {
     if need_rust(s).is_err() {
         return Ok(json!({ "supported": false }));
     }
-    let dir = s.dir();
-    let (has, version, enabled, oxide) = on_disk(owner(s)?, move || Ok((installed(&dir), version(&dir), !dir.join(OFF).exists(), has_oxide(&dir)))).await?;
+    let (dir, branch) = (s.dir(), s.spec().branch);
+    let (has, version, enabled, oxide, problem) = on_disk(owner(s)?, move || Ok((installed(&dir), version(&dir), !dir.join(OFF).exists(), has_oxide(&dir), obstacle(&dir, &branch)))).await?;
     Ok(json!({
         "supported": true,
         "framework": has.then_some("carbon"),
@@ -166,6 +187,7 @@ pub async fn status(s: &Arc<Server>) -> anyhow::Result<Value> {
         "enabled": enabled,
         "loaded": if has { loaded(s).await } else { None },
         "oxide": oxide,
+        "problem": problem,
     }))
 }
 
@@ -338,7 +360,7 @@ async fn while_stopped<T>(s: &Arc<Server>, what: &str, label: &str, backup_first
     }
     .await;
     let back = if was {
-        line("Starting the server again".into());
+        line("Starting the server again (this can take several minutes)".into());
         crate::game::start_back(s, what).await
     } else {
         Ok(())
@@ -352,15 +374,9 @@ async fn while_stopped<T>(s: &Arc<Server>, what: &str, label: &str, backup_first
 /// Installs the newest Carbon for the instance's branch, or updates or repairs what's there. The download comes
 /// first, so a running server is only down for the unpacking.
 pub async fn install(s: &Arc<Server>, state_dir: &Path, backup_first: bool, emit: Emit) -> anyhow::Result<Value> {
-    need_rust(s)?;
+    can_install(s).await?;
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
     let (dir, ids, branch) = (s.dir(), owner(s)?, s.spec().branch);
-    if !crate::setup::is_native_rust(&dir) {
-        anyhow::bail!("there's no Rust server in {}: install the game first", dir.display());
-    }
-    if has_oxide(&dir) {
-        anyhow::bail!("Oxide is installed here, and the two can't run together. Delete the Oxide.*.dll files in RustDedicated_Data/Managed, run a game update (it puts the game's own files back), then install Carbon");
-    }
     line("Asking GitHub for Carbon's newest build".into());
     let build = tokio::task::spawn_blocking(move || find_build(&branch)).await??;
     line(format!("Downloading Carbon ({} MB)", build.size / 1_000_000));
@@ -518,6 +534,18 @@ mod tests {
         assert_eq!(product_version(&dll("2.0.274-ReleaseUnix+ef3eda01")).as_deref(), Some("2.0.274"));
         assert_eq!(product_version(&dll("nonsense")), None);
         assert_eq!(product_version(b"no version here"), None);
+    }
+
+    #[test]
+    fn says_what_is_in_the_way() {
+        let d = temp("obstacle");
+        assert!(obstacle(&d, "").unwrap().contains("RustDedicated"));
+        put(&d, &[("RustDedicated", b"")]);
+        assert_eq!(obstacle(&d, "public"), None);
+        assert!(obstacle(&d, "aux09").unwrap().contains("aux09"));
+        put(&d, &[("RustDedicated_Data/Managed/Oxide.Core.dll", b"")]);
+        assert!(obstacle(&d, "").unwrap().contains("Oxide"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

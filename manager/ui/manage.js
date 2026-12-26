@@ -26,13 +26,13 @@ function runJob(fp, op, label, { open = null, busy = null } = {}) {
   const end = () => { activityDone(key); if (b && c.ibusy?.[busy.id] === b) { delete c.ibusy[busy.id]; manageRefresh(fp); } };
   return new Promise((resolve, reject) => {
     req(fp, op, true).then((r) => {
-      c.jobs[r.job] = (e) => {
+      followJob(c, r.job, (e) => {
         if (e.progress != null) { a.frac = e.progress; if (b) b.frac = e.progress; }
         if (e.line) { a.line = e.line; if (b) b.line = e.line; }
         renderActivitySoon();
         if (b) paintBusy(fp, busy.id, b);
         if (e.done) { delete c.jobs[r.job]; end(); e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-      };
+      });
     }).catch((e) => { end(); reject(e); });
   });
 }
@@ -1107,12 +1107,12 @@ async function agentUpdate(fp, r, fromPc) {
     } else {
       const { job } = await req(fp, { op: 'agent_update_download', repo: r.repo || '', tag: r.tag }, true);
       await new Promise((resolve, reject) => {
-        c.jobs[job] = (e) => {
+        followJob(c, job, (e) => {
           if (e.progress != null) a.frac = e.progress;
           if (e.line) a.line = e.line;
           renderActivitySoon();
           if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-        };
+        });
       });
     }
   } catch (e) {

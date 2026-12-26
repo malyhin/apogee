@@ -105,6 +105,15 @@ function toastAction(msg, label, fn) {
   toast.t = setTimeout(() => (t.className = ''), 7000);
 }
 
+/** Follows a job of the device: `on` gets each of its messages, the ones that came already too, until it's done. */
+function followJob(c, id, on) {
+  const early = c.early[id] || [];
+  delete c.early[id];
+  c.jobs[id] = on;
+  // `on` stops following when the job is done
+  for (const ev of early) c.jobs[id]?.(ev);
+}
+
 async function req(fp, op, quiet = false) {
   try {
     return await invoke('request', { fingerprint: fp, op });
@@ -532,7 +541,7 @@ function connectPage(d) {
 }
 
 function newConn(info) {
-  return { info, list: null, st: {}, inst: null, stats: null, tab: 'overview', root: null, wizEl: null, consoles: {}, shells: [], shellSeq: 0, activeShell: null, hist: { cpu: [], mem: [] }, ihist: {}, jobs: {}, uploads: {} };
+  return { info, list: null, st: {}, inst: null, stats: null, tab: 'overview', root: null, wizEl: null, consoles: {}, shells: [], shellSeq: 0, activeShell: null, hist: { cpu: [], mem: [] }, ihist: {}, jobs: {}, early: {}, uploads: {} };
 }
 
 /* ---------------- instances: the servers on a device ---------------- */
@@ -1348,11 +1357,11 @@ async function installSteam(fp, w, el, render) {
   try {
     const { job } = await req(fp, { op: 'install_rust_server', dir: w.dir, user: w.runAs });
     const result = await new Promise((resolve, reject) => {
-      c.jobs[job] = (e) => {
+      followJob(c, job, (e) => {
         if (e.progress != null) bar.style.width = `${e.progress * 100}%`;
         if (e.line) line.textContent = e.line;
         if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-      };
+      });
     });
     w.installed = result;
     w.dir = result.dir;
@@ -1386,11 +1395,11 @@ async function installPackage(fp, w, el, render) {
     bar.style.width = '0%';
     const { job } = await req(fp, { op: 'install_package', archive: remote, dest_parent: w.dest, user: w.runAs, delete_archive: true });
     const result = await new Promise((resolve, reject) => {
-      c.jobs[job] = (e) => {
+      followJob(c, job, (e) => {
         if (e.progress != null) bar.style.width = `${e.progress * 100}%`;
         if (e.line) line.textContent = e.line;
         if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-      };
+      });
     });
     if (!result.has_start_sh) throw `The package unpacked into ${result.dir}, but there's no start.sh in it: is it the ferrite-arm64 package from build.sh?`;
     w.installed = result;
@@ -1620,7 +1629,9 @@ function onDeviceEvent({ fp, ev }) {
   } else if (ev.kind === 'job') {
     // programs like SteamCMD colour their output: the codes would show as junk
     if (ev.line) ev.line = stripAnsi(ev.line).trim();
-    c.jobs[ev.id]?.(ev);
+    // a job that ends at once can say so before the answer with its number is here: kept until it's followed
+    if (c.jobs[ev.id]) c.jobs[ev.id](ev);
+    else (c.early[ev.id] = c.early[ev.id] || []).push(ev);
   } else if (ev.kind === 'closed') {
     if (S.restarting[fp]) return;
     toast(`Lost the connection to ${c.info.name}: ${ev.reason}`, true);

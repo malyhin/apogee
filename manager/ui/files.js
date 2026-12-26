@@ -96,14 +96,14 @@ async function deviceJob(fp, op, label) {
   const key = `job-${fp}-${job}`;
   transferStart(key, label, () => req(fp, { op: 'stop_job', job }, true).catch(() => {}));
   return new Promise((resolve, reject) => {
-    c.jobs[job] = (e) => {
+    followJob(c, job, (e) => {
       if (e.progress != null || e.line) transferUpdate(key, e.progress, e.line);
       if (e.done) {
         delete c.jobs[job];
         transferEnd(key, e.ok ? 'Done' : e.line || 'Failed');
         e.ok ? resolve(e.result) : reject(e.line || 'failed');
       }
-    };
+    });
   });
 }
 
