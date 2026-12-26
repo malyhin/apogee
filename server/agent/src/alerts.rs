@@ -16,6 +16,7 @@ struct Alerts {
     dir: PathBuf,
     device: String,
     settings: Mutex<AlertSettings>,
+    /// Also held while the file of kept alerts is changed.
     next_id: Mutex<u64>,
     recent: Mutex<HashMap<(String, Option<String>), u64>>,
     /// Disk and temperature alerts fire once until the figure is back below the limit.
@@ -26,12 +27,12 @@ static A: OnceLock<Alerts> = OnceLock::new();
 
 pub fn init(state_dir: &std::path::Path, device: &str) {
     let settings: AlertSettings = std::fs::read(state_dir.join("alerts.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let last = read_all(&state_dir.join("alerts.jsonl")).last().map(|a| a.id).unwrap_or(0);
+    let next = next_id(state_dir);
     let _ = A.set(Alerts {
         dir: state_dir.to_path_buf(),
         device: device.to_string(),
         settings: Mutex::new(settings),
-        next_id: Mutex::new(last + 1),
+        next_id: Mutex::new(next),
         recent: Mutex::new(HashMap::new()),
         tripped: Mutex::new(HashMap::new()),
     });
@@ -39,6 +40,14 @@ pub fn init(state_dir: &std::path::Path, device: &str) {
 
 fn read_all(p: &std::path::Path) -> Vec<Alert> {
     std::fs::File::open(p).map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()).collect()).unwrap_or_default()
+}
+
+/// The id after the last one given out. Managers remember the last they showed, so ids never start again, not even when
+/// every alert was cleared: that's what alerts.next is for.
+fn next_id(dir: &std::path::Path) -> u64 {
+    let last = read_all(&dir.join("alerts.jsonl")).last().map(|a| a.id).unwrap_or(0);
+    let kept = std::fs::read_to_string(dir.join("alerts.next")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    (last + 1).max(kept)
 }
 
 pub fn settings() -> AlertSettings {
@@ -81,6 +90,30 @@ pub fn list(after: u64) -> Vec<Alert> {
     A.get().map(|a| read_all(&a.dir.join("alerts.jsonl")).into_iter().filter(|x| x.id > after).collect()).unwrap_or_default()
 }
 
+/// Forgets the alerts with these ids. Returns how many there were.
+pub fn clear(ids: &[u64]) -> anyhow::Result<usize> {
+    let a = A.get().ok_or_else(|| anyhow::anyhow!("alerts aren't running"))?;
+    let next = a.next_id.lock().unwrap();
+    clear_in(&a.dir, ids, *next)
+}
+
+fn clear_in(dir: &std::path::Path, ids: &[u64], next: u64) -> anyhow::Result<usize> {
+    let p = dir.join("alerts.jsonl");
+    let mut all = read_all(&p);
+    let before = all.len();
+    all.retain(|x| !ids.contains(&x.id));
+    if all.len() == before {
+        return Ok(0);
+    }
+    satellite_proto::identity::write_private(&dir.join("alerts.next"), next.to_string().as_bytes())?;
+    satellite_proto::identity::write_private(&p, lines(&all).as_bytes())?;
+    Ok(before - all.len())
+}
+
+fn lines(all: &[Alert]) -> String {
+    all.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect()
+}
+
 fn wanted(s: &AlertSettings, kind: &str) -> bool {
     match kind {
         "crash" => s.crash,
@@ -113,9 +146,9 @@ pub fn raise(kind: &str, instance: Option<&str>, message: &str) {
         let mut id = a.next_id.lock().unwrap();
         let al = Alert { id: *id, time_unix: now, kind: kind.into(), instance: instance.map(String::from), message: message.into() };
         *id += 1;
+        keep(a, &al);
         al
     };
-    keep(a, &alert);
     crate::events::send(Event::Alert(alert.clone()));
     let device = a.device.clone();
     // posted from a thread of its own: a slow webhook never holds anything up
@@ -131,9 +164,8 @@ fn keep(a: &Alerts, alert: &Alert) {
     let mut all = read_all(&p);
     all.push(alert.clone());
     let from = all.len().saturating_sub(KEEP);
-    let text: String = all[from..].iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
     if let Ok(mut f) = std::fs::File::create(&p) {
-        let _ = f.write_all(text.as_bytes());
+        let _ = f.write_all(lines(&all[from..]).as_bytes());
     }
 }
 
@@ -199,5 +231,28 @@ pub fn check_system(sys: &SystemStats) {
             let over = if was { t >= s.temp_c as f32 - 5.0 } else { t >= s.temp_c as f32 };
             trip("temp".into(), over, "temperature", format!("The device is at {t:.0} °C (alert at {} °C).", s.temp_c));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clears_and_never_reuses_ids() {
+        let d = std::env::temp_dir().join(format!("sat-alerts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let al = |id| Alert { id, time_unix: 1, kind: "crash".into(), instance: None, message: "x".into() };
+        let ids = || read_all(&d.join("alerts.jsonl")).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(next_id(&d), 1);
+        std::fs::write(d.join("alerts.jsonl"), lines(&[al(1), al(2), al(3), al(4)])).unwrap();
+        assert_eq!(clear_in(&d, &[2], 5).unwrap(), 1);
+        assert_eq!(ids(), [1, 3, 4]);
+        assert_eq!(clear_in(&d, &[9], 5).unwrap(), 0);
+        assert_eq!(clear_in(&d, &[1, 3, 4], 5).unwrap(), 3);
+        assert!(ids().is_empty());
+        assert_eq!(next_id(&d), 5, "goes on after a restart, with none left");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

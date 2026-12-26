@@ -742,7 +742,7 @@ impl Conn {
                     .collect();
                 // the agent's own user: what every instance runs as in server-only mode
                 let me = nix::unistd::User::from_uid(nix::unistd::geteuid()).ok().flatten().map(|u| u.name).unwrap_or_default();
-                serde_json::json!({ "root": files.shown(&reg.root()), "root_real": reg.root(), "arch": std::env::consts::ARCH, "agent_user": me, "limits": crate::limits::support(), "threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "mem_total": crate::stats::mem_total_kb() * 1024, "instances": list })
+                serde_json::json!({ "root": files.shown(&reg.root()), "root_real": reg.root(), "arch": std::env::consts::ARCH, "agent_user": me, "limits": crate::limits::support(), "threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "mem_total": crate::stats::mem_total(), "instances": list })
             }
             Op::CreateInstance { spec } => {
                 self.require_setup()?;
@@ -952,6 +952,11 @@ impl Conn {
                 crate::alerts::settings_shown()
             }
             Op::ListAlerts { after } => serde_json::json!({ "alerts": crate::alerts::list(after) }),
+            Op::ClearAlerts { ids } => {
+                let n = crate::alerts::clear(&ids)?;
+                self.state().audit(&who, &format!("cleared {n} alert{}", if n == 1 { "" } else { "s" }));
+                serde_json::json!({ "cleared": n })
+            }
             Op::TestAlert => tokio::task::spawn_blocking(crate::alerts::test).await??,
             // ---- reachability, players ----
             Op::Reachability { instance } => {
@@ -1184,6 +1189,7 @@ impl Conn {
                 self.state().audit(&who, &format!("unpacking {archive} into {dest_dir}"));
                 self.spawn_job(move |f, emit, stop| crate::fileops::extract(f, &archive, &dest_dir, emit, stop))
             }
+            Op::SearchFiles { path, query } => self.spawn_job(move |f, _, stop| crate::fileops::search(f, &path, &query, stop)),
             Op::StopJob { job } => {
                 if let Some(s) = self.jobs.get(&job) {
                     s.store(true, std::sync::atomic::Ordering::Relaxed);

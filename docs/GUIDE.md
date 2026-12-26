@@ -163,11 +163,14 @@ The logo in the sidebar is the SVG in `manager/ui/index.html`.
 ## Using it
 
 Clicking **Apogee** at the top of the sidebar always goes back to the dashboard. In the sidebar, a connected
-device lists its **instances** under it.
+device lists its **instances** under it, with a running one's FPS. An instance's Settings (**In the sidebar**) choose
+what's shown there: FPS, players, uptime, memory, CPU and entities, as many as you like.
 
 The device itself has four tabs:
 1. **Overview:** a card for each instance (state, ports, players, a Start or Stop button; click one to open it),
-   **New instance**, and the system's CPU, memory, swap, temperature, network and disks, every 2 seconds.
+   **New instance**, and the system's CPU, memory, swap, temperature, network and disks, every 2 seconds. Point at a
+   chart to read a moment. **Details** expands it: average, highest and lowest, each CPU thread, the load, and which
+   instances use how much.
 2. **System terminal** (full mode): login shells on the device, in tabs. **+** adds one (numbered from the lowest
    free number), **×** closes one.
 3. **Files:** see below.
@@ -342,7 +345,7 @@ says to reinstall the agent once.
   hot device (80 °C), an available update, an agent update (or its rollback). The manager shows new ones at the
   bottom of the window and as Windows notifications while it's in the background (both can be turned off in its
   Settings), counts unread ones on the Alerts tab, and, on connecting, tells you about any that came while it
-  was closed.
+  was closed. The Alerts tab clears them: one (**×**), the ones you select, or all. They're gone from the device then.
 - **Reachability:** asks Steam whether it lists the server at the device's public address, and if not, which
   ports to forward to which address.
 - **Players** over RCON: who's online, kick, ban and unban, owners and moderators, any command, and the
@@ -365,7 +368,8 @@ agent from before this doesn't have it: update the agent.
 - **Start the server with Carbon** off starts the plain game, with everything left in place: the quick way to see
   whether a problem comes from the mods. **Remove** moves Carbon to the trash, with the plugins only if you ask.
 - **If the server runs without it,** the tab says so. Its log (`carbon/logs/Carbon.Preloader.log`) says why;
-  after a game update it's usually that Carbon has no new build yet.
+  after a game update it's usually that Carbon has no new build yet. (In a sandbox, Carbon needs agent 1.2.1 or
+  newer: 1.2.0's sandbox kept it from loading, with "Patching exception" in the log.)
 
 **Plugins.** Get `.cs` files from the sites you trust and drop them anywhere on the tab, or use **Add plugins**.
 There's no download manager. A running server loads them at once, without a restart.
@@ -402,6 +406,9 @@ The device's files: in server-only mode the server folder and nothing else; in f
 
 - **Browse** with the path bar, double-click to open, Backspace to go up. Click, Ctrl-click and Shift-click
   select; Ctrl+A selects all.
+- **Search** (Ctrl+F) finds files and folders by name, in the open folder and all the ones in it. `*` stands for
+  anything: `*.json`. What's found can be opened, moved, renamed and so on right there; right-click, **Show in its
+  folder** goes to it. Esc ends the search.
 - **Upload:** drop files or whole folders from Windows onto the list, or onto a folder in it, or use **Upload**.
   Something with the same name is only replaced after you agree.
 - **Download:** select, then **Download** (or right-click). One file saves as itself; several, or a folder, save
@@ -475,7 +482,9 @@ releases and installs the one you choose, the same way and with the same checks.
 to, the first version that can update itself. Paired devices, settings and themes stay; the agents on your devices
 keep their version.
 
-**The agents:** each device's Settings → **Agent updates**, once the device runs an agent with updates.
+**The agents:** each device's Settings → **Agent updates**, once the device runs an agent with updates. The agent
+restarts for it: running servers save and stop, and the ones that **start when the device starts** come back by
+themselves. Start the others again.
 
 Otherwise, from PowerShell on the PC, copying the project to the device and reinstalling the agent:
 ```powershell

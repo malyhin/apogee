@@ -134,7 +134,7 @@ function carbonCard(c, x, m) {
   if (!s.framework) {
     return `<div class="card"><h3>Carbon</h3>
       <p style="margin:0 0 8px">Plugins for this server: kits, teleports, new game modes and more.</p>
-      <p class="muted small" style="margin:0 0 12px">Carbon is a free modding framework by the Carbon community (carbonmod.gg), not a part of Apogee. It also runs most plugins made for Oxide. The device downloads it from Carbon’s GitHub releases and checks it; it adds a <span class="mono">carbon</span> folder and changes none of the game’s files. It lists the server as modded, which Facepunch asks of servers whose plugins change the game.</p>
+      <p class="muted small" style="margin:0 0 12px">Carbon is a free modding framework by its community (carbonmod.gg). It runs most Oxide plugins too, and lists the server as modded.</p>
       ${s.oxide ? `<div class="note">Oxide is installed here, and the two can’t run together. To switch: delete the <span class="mono">Oxide.*.dll</span> files in <span class="mono">RustDedicated_Data/Managed</span>, run a game update (it puts the game’s own files back), then install Carbon.</div>`
         : s.problem ? `<div class="note">Carbon can’t be installed here: ${esc(s.problem)}.</div>`
         : `<button class="btn primary" data-act="install" ${b ? 'disabled' : ''}>Install Carbon…</button>`}
@@ -153,7 +153,6 @@ function carbonCard(c, x, m) {
     ${dot === 'crashed' ? '<p class="small" style="margin:10px 0 0">Restarting loads it. If it still doesn’t, its log says why. <button class="ghost small" data-act="log">Open the log</button></p>' : ''}
     <label class="switch" style="margin-top:12px"><input type="checkbox" class="m-on" ${s.enabled ? 'checked' : ''} ${b ? 'disabled' : ''}> Start the server with Carbon</label>
     <div class="row" style="margin-top:12px">${act ? `<button class="btn" data-act="restart" ${b ? 'disabled' : ''}>Restart now</button>` : ''}<button class="btn ${k?.update_available ? 'primary' : ''}" data-act="install" ${b ? 'disabled' : ''}>${k?.update_available ? 'Update…' : 'Reinstall…'}</button><button class="btn" data-act="check" ${m.checking || b ? 'disabled' : ''}>Check for updates</button><span class="spacer"></span><button class="ghost small danger-text" data-act="remove" ${b ? 'disabled' : ''}>Remove…</button></div>
-    <p class="muted small" style="margin:8px 0 0">Carbon also updates itself each time the server starts${m.settings?.values?.SelfUpdating?.Enabled === false ? ' (switched off below)' : ''}.</p>
     ${busy}</div>`;
 }
 
@@ -220,16 +219,16 @@ function pluginsCard(c, x, m) {
         ${errors ? `<div class="danger-text small plug-err">${errors}${p.errors.length > 4 ? `<div>and ${p.errors.length - 4} more</div>` : ''}${p.old_runs ? '<div class="muted">The version before it is still running.</div>' : ''}</div>` : ''}
         ${p.exceptions ? `<div class="danger-text small">${esc(p.exceptions)} error${p.exceptions === 1 ? '' : 's'} while running: the console has them</div>` : ''}</div>
       <div class="plug-state"><span class="pill ${cls}">${label}</span>${slow ? ' <span class="pill bad" title="It takes more than 2% of the server’s time">Slow</span>' : ''}</div>
-      <div class="plug-acts">${p.on && m.live ? '<button class="ghost small" data-p="reload">Reload</button>' : ''}${p.config ? '<button class="ghost small" data-p="config">Settings</button>' : ''}<button class="ghost small" data-p="more" title="More" aria-label="More for ${esc(p.title)}">⋯</button>
+      <div class="plug-acts">${p.config ? '<button class="ghost small" data-p="config">Settings</button>' : ''}${m.live ? `<button class="ghost small" data-p="reload" ${p.on ? '' : 'style="visibility:hidden"'}>Reload</button>` : ''}<button class="ghost small" data-p="more" title="More" aria-label="More for ${esc(p.title)}">⋯</button>
         <label class="switch" title="${p.on ? 'On' : 'Off'}"><input type="checkbox" data-p="on" aria-label="${esc(p.title)}" ${p.on ? 'checked' : ''}></label></div></div>`;
   };
   return `<div class="card" style="margin-top:16px">
       <div class="row"><div style="flex:1;min-width:0"><h3 style="margin:0">Plugins</h3>
-        <div class="muted small" style="margin-top:4px">${m.plugins ? `${list.length ? `${list.length} · ${list.filter((p) => p.on).length} on${failed ? ` · <span class="danger-text">${failed} failed</span>` : ''} · ` : ''}Drop .cs files anywhere on this page. A running server loads them at once.` : esc(m.pluginsErr || 'Loading…')}</div></div>
+        <div class="muted small" style="margin-top:4px">${m.plugins ? `${list.length ? `${list.length} · ${list.filter((p) => p.on).length} on${failed ? ` · <span class="danger-text">${failed} failed</span>` : ''} · ` : ''}Drop .cs files here.` : esc(m.pluginsErr || 'Loading…')}</div></div>
         <button class="btn primary" data-act="add">Add plugins…</button></div>
       ${list.length ? `<div class="plugs">${list.map(row).join('')}</div>`
-        : m.plugins ? '<div class="plug-empty muted">No plugins yet. Get them from the sites you trust (umod.org, codefling.com and others), then drop them here.</div>' : ''}
-      <p class="muted small" style="margin:12px 0 0">A plugin is a program: it can do on the device whatever the server’s user can. Only add ones you trust.</p>
+        : m.plugins ? '<div class="plug-empty muted">No plugins yet. Get them from umod.org, codefling.com and others, then drop them here.</div>' : ''}
+      <p class="muted small" style="margin:12px 0 0">Plugins can do whatever the server can. Only add ones you trust.</p>
     </div>`;
 }
 
@@ -324,28 +323,28 @@ function modsDrop(paths) {
 /* ---------------- Carbon's settings ---------------- */
 /** The settings shown, by their place in carbon/config.json: [group, [path, title, help, options?]]. The ones a
     version of Carbon doesn't have are left out; the rest of the file is for the editor. */
-const RESTART = ' Counts from the next start.';
+const RESTART = 'Counts from the next start.';
 const MOD_SETTINGS = [
   ['Listing', [
-    ['IsModded', 'List as modded', 'Shows the server under Modded in the game’s server list.'],
+    ['IsModded', 'List as modded', ''],
   ]],
   ['Plugins', [
-    ['Watchers.ScriptWatchers', 'Load changes at once', 'A plugin loads, reloads or unloads as soon as its file changes. Off, it waits for Reload.'],
+    ['Watchers.ScriptWatchers', 'Load changes at once', 'When a plugin’s file changes. Off, it waits for Reload.'],
     ['Watchers.ScriptWatcherOption', 'Look for plugins in', '', [[0, 'The plugins folder'], [1, 'Its subfolders too']]],
     ['Compiler.UnloadOnFailure', 'Stop a plugin whose update fails', 'Off, the version before it keeps running.'],
     ['Permissions.BypassAdminCooldowns', 'No cooldowns for admins', ''],
     ['Misc.BypassAdminCooldowns', 'No cooldowns for admins', ''],
-    ['Language', 'Language', 'For plugins that come in several: en, de, fr…'],
-    ['Debugging.HookLagSpikeThreshold', 'Lag warning', 'Milliseconds a plugin may take at once before the console says so.'],
+    ['Language', 'Language', 'en, de, fr…'],
+    ['Debugging.HookLagSpikeThreshold', 'Lag warning', 'In milliseconds.'],
   ]],
   ['Updates', [
-    ['SelfUpdating.Enabled', 'Update Carbon at each start', `Keeps it working after a game update.${RESTART}`],
-    ['SelfUpdating.HookUpdates', 'Update its hooks at each start', `The part that follows the game’s changes.${RESTART}`],
+    ['SelfUpdating.Enabled', 'Update Carbon at each start', RESTART],
+    ['SelfUpdating.HookUpdates', 'Update its hooks at each start', RESTART],
   ]],
   ['Logs and privacy', [
     ['Logging.LogFileMode', 'Write log files', '', [[0, 'Never'], [1, 'Every few seconds'], [2, 'At once']]],
     ['Logging.LogVerbosity', 'Debug detail', '0 is none; higher is more.'],
-    ['Analytics.Enabled', 'Send usage statistics to Carbon', `Versions, how many plugins there are, and the names of plugins that are slow or fail.${RESTART}`],
+    ['Analytics.Enabled', 'Send usage statistics to Carbon', `Versions, how many plugins there are, and the names of slow or failing ones. ${RESTART}`],
   ]],
 ];
 const settingAt = (values, path) => path.split('.').reduce((v, k) => v?.[k], values);

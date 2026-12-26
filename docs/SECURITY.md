@@ -115,7 +115,8 @@ together by systemd, without a virtual machine or an image. It costs the server 
   folder is shown to it through an ID-mapped mount: inside, the files are the server's; on the disk they stay with the
   user the instance "runs as". That's why switching between sandbox and process changes no files.
 - **Rights:** no root and no way to get it (no capabilities, `NoNewPrivileges`), no namespaces of its own, no
-  devices, only ordinary system calls. It can't make links or pipes, because the agent works in the same folder and
+  devices, only ordinary system calls (systemd's `@system-service`, and `mincore`, which Carbon needs to load and which
+  only tells a program about its own memory). It can't make links or pipes, because the agent works in the same folder and
   could be led out of it by one. A folder that already has links leading out isn't started; the console names them.
 - **Network:** rules in the kernel's firewall (a table of its own, `satellite_sandbox`) keep that user number from every
   private network, the device itself and IPv6; players still get in. Name lookups go to the device's name servers. The

@@ -11,7 +11,7 @@ const RUST_PORTS = [
 const GAMES = {
   'rust-ferrite': { label: 'Rust (Ferrite)', arch: 'aarch64', archLabel: 'ARM64', ports: RUST_PORTS, fixedPorts: true, install: 'package', command: './start.sh', ready: 'Server startup complete', help: 'Rust on ARM, from the Ferrite package made by build.sh on your PC.' },
   rust: { label: 'Rust', arch: 'x86_64', archLabel: 'x86-64', ports: RUST_PORTS, fixedPorts: true, install: 'steam', command: './start.sh', ready: 'Server startup complete', help: 'The official Rust server, downloaded from Steam (about 10 GB).' },
-  custom: { label: 'Another program', arch: null, ports: [{ name: 'game', proto: 'udp', port: 27015 }], fixedPorts: false, install: null, command: '', ready: '', help: 'Any server started with a command. Its ports are passed as SATELLITE_PORT_<NAME>.' },
+  custom: { label: 'Another program', arch: null, ports: [{ name: 'game', proto: 'udp', port: 27015 }], fixedPorts: false, install: null, command: '', ready: '', help: 'Any server started with a command.' },
 };
 const gameLabel = (g) => GAMES[g]?.label || g || 'Server';
 const archName = (a) => (/^(aarch64|arm)/i.test(a || '') ? 'ARM64' : /x86_64|amd64/i.test(a || '') ? 'x86-64' : a || '?');
@@ -205,8 +205,8 @@ function isolationEditor(box, opts) {
     const user = opts.user?.() || 'its user';
     const like = (own.address || '192.168.88.20').split('.').slice(0, 3).join('.');
     box.innerHTML = `<div class="options compact" style="margin-top:0">
-        <button type="button" class="option ${v.isolation === 'sandbox' ? 'on' : ''}" data-iso="sandbox" ${noBox ? 'disabled' : ''}><b>Sandbox (suggested)</b><span>If someone breaks into the server, they get its folder and the internet. Not the rest of this device, nor other machines on your network.</span></button>
-        <button type="button" class="option ${v.isolation === 'process' ? 'on' : ''}" data-iso="process" ${off ? 'disabled' : ''}><b>Process</b><span>An ordinary program: it can reach everything ${esc(user)} can on this device, and your network.</span></button>
+        <button type="button" class="option ${v.isolation === 'sandbox' ? 'on' : ''}" data-iso="sandbox" ${noBox ? 'disabled' : ''}><b>Sandbox (suggested)</b><span>Reaches its own folder and the internet, nothing else.</span></button>
+        <button type="button" class="option ${v.isolation === 'process' ? 'on' : ''}" data-iso="process" ${off ? 'disabled' : ''}><b>Process</b><span>Reaches everything ${esc(user)} can on this device, and your network.</span></button>
       </div>
       ${opts.locked ? `<p class="muted small" style="margin:8px 0 0">${esc(opts.locked)}</p>` : ''}
       ${sup && !sup.ready ? `<p class="small iso-why" style="margin:8px 0 0">${esc(sup.why || 'Sandboxes don’t work on this device.')}</p>` : ''}
@@ -217,13 +217,13 @@ function isolationEditor(box, opts) {
             <div><label class="field">IPv4 address</label><input type="text" class="iso-address mono" value="${esc(v.address)}" placeholder="${esc(like)}.21" spellcheck="false" ${opts.locked ? 'disabled' : ''}></div>
             <div></div>
           </div>
-          <p class="muted small" style="margin:6px 0 0">Pick one nothing else uses, outside the range your router hands out (its DHCP pool). Forward the server’s ports to this address on the router.</p>
+          <p class="muted small" style="margin:6px 0 0">A free one, outside your router’s DHCP range. Forward the server’s ports to it.</p>
           <details class="iso-more" style="margin-top:10px" ${v.vlan || v.gateway ? 'open' : ''}><summary class="small">Advanced: a VLAN (DMZ)</summary>
             <div class="form2">
               <div><label class="field">VLAN number (empty: none)</label><input type="text" inputmode="numeric" class="iso-vlan mono" maxlength="4" value="${v.vlan || ''}" ${opts.locked ? 'disabled' : ''}></div>
               <div><label class="field">Router’s address there (optional)</label><input type="text" class="iso-gateway mono" value="${esc(v.gateway)}" spellcheck="false" ${opts.locked ? 'disabled' : ''}></div>
             </div>
-            <p class="muted small" style="margin:6px 0 0">Only if you’ve set that VLAN up on your router and switches. The guide has the steps for MikroTik.</p>
+            <p class="muted small" style="margin:6px 0 0">Set the VLAN up on your router first.</p>
           </details>
           <div class="iso-allow"></div>` : ''}` : ''}`;
     $$('[data-iso]', box).forEach((b) => (b.onclick = () => { v.isolation = b.dataset.iso; render(); changed(); }));
@@ -295,21 +295,26 @@ function renderInstSettings(fp) {
     </div>
     <div class="card">
       <h3>Ports</h3>
-      <p class="muted small" style="margin:0 0 8px">${g?.fixedPorts ? 'The device starts the server with these, whatever server.env says.' : 'Passed to the command as SATELLITE_PORT_<NAME> variables.'} The device won't start an instance whose ports another running instance uses.</p>
+      <p class="muted small" style="margin:0 0 8px">${g?.fixedPorts ? 'Used instead of the ones in server.env.' : 'Passed to the command as SATELLITE_PORT_&lt;NAME&gt;.'}</p>
       <div class="i-ports"></div>
     </div>
     ${has(c, 'sandbox') ? `<div class="card"><h3>Security</h3><div class="i-iso"></div></div>` : ''}
     ${limitsCardHtml(c, x)}
-    <p class="muted small save-note" style="margin:0 0 16px">Saved, the name and switches apply at once; the command, user and ports at the next start.</p>
+    <div class="card side-card">
+      <h3>In the sidebar</h3>
+      <p class="muted small" style="margin:0">Shown under its name while it runs.</p>
+      <div class="toggles">${SIDE_STATS.filter(([, , , rust]) => !rust || isRust(x)).map(([k, label]) => `<label class="switch"><input type="checkbox" data-side="${k}" ${sideStatsOf(fp, id).includes(k) ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+    </div>
+    <p class="muted small save-note" style="margin:0 0 16px">The command, user and ports apply at the next start.</p>
     <div class="card env-card">
       <h3>server.env</h3>
-      <p class="muted small" style="margin:0 0 8px">The server's own settings file. Saved changes apply the next time it starts.</p>
+      <p class="muted small" style="margin:0 0 8px">Applied at the next start.</p>
       <textarea class="env" spellcheck="false" placeholder="Loading…"></textarea>
       <div class="row" style="margin-top:12px"><button class="ghost small" data-act="env-editor">Open in the editor</button></div>
     </div>
     <div class="card">
       <h3>Copy and move</h3>
-      <p class="muted small" style="margin:0 0 12px">A full copy: the whole folder, map and saves included. To another device, the two devices send it straight to each other over an encrypted connection this manager sets up.</p>
+      <p class="muted small" style="margin:0 0 12px">The whole folder, map and saves included.</p>
       <div class="row"><button class="btn" data-act="copy">Copy on this device…</button><button class="btn" data-act="copy-to">Copy to another device…</button><button class="btn" data-act="move-to">Move to another device…</button></div>
     </div>
     <div class="card"><h3>Remove</h3><div class="row"><button class="btn danger" data-act="delete">Delete this instance…</button><span class="muted small">It has to be stopped first.</span></div></div>
@@ -333,7 +338,7 @@ function renderInstSettings(fp) {
     const problem = identityProblem(c, v, x.id);
     const note = $('.i-id-note', el);
     note.classList.toggle('bad', !!problem);
-    note.textContent = problem || (instUp(c, id) ? 'Stop it to change its identity.' : v !== x.id ? (folderFollows ? `Saving renames its folder to ${parentDir(x.dir_shown).replace(/\/+$/, '')}/${v}.` : 'Saving asks whether its folder takes the new name.') : 'Also the name of its folder, its logs and its saved settings on the device.');
+    note.textContent = problem || (instUp(c, id) ? 'Stop it to change its identity.' : v !== x.id ? (folderFollows ? `Saving renames its folder to ${parentDir(x.dir_shown).replace(/\/+$/, '')}/${v}.` : 'Saving asks whether its folder takes the new name.') : '');
   };
   idInput.addEventListener('input', () => {
     const v = idInput.value.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-{2,}/g, '-').slice(0, 40);
@@ -345,11 +350,23 @@ function renderInstSettings(fp) {
   const ta = $('.env', el);
   const formDirty = () => saved != null && formNow() !== saved;
   const envDirty = () => envSaved != null && ta.value !== envSaved;
+  // the sidebar's figures are this app's own: saved here, not on the device
+  const sideNow = () => $$('[data-side]', el).filter((i) => i.checked).map((i) => i.dataset.side);
+  let sideSaved = sideNow().join();
+  const sideDirty = () => sideNow().join() !== sideSaved;
+  const saveSide = (quiet) => {
+    if (!sideDirty()) return;
+    setSideStats(fp, c.inst, sideNow());
+    sideSaved = sideNow().join();
+    paintSideStats(fp);
+    if (!quiet) { toast('Saved'); refresh(); }
+  };
   // the save bar: appears while something changed
   const bar = saveBar(el.closest('.view'), {
-    dirty: () => formDirty() || envDirty(),
+    dirty: () => formDirty() || envDirty() || sideDirty(),
     extra: [['restart', 'Save and restart']],
     save: async (k) => {
+      saveSide(formDirty() || envDirty());
       if (formDirty() && !(await saveForm())) return;
       if (envDirty()) await saveEnv(k === 'restart');
     },
@@ -377,11 +394,12 @@ function renderInstSettings(fp) {
   const on = (a, f) => { const b = $(`[data-act=${a}]`, el); if (b) b.onclick = f; };
   // leaving the page asks first while something isn't saved (app.js: confirmLeave)
   const saveAll = async () => {
+    saveSide(true);
     if (formDirty() && !(await saveForm())) return false;
     if (envDirty() && !(await saveEnv(false))) return false;
     return true;
   };
-  S.guard = { fp, id, what: `“${x.name}”`, dirty: () => document.body.contains(el) && (formDirty() || envDirty()), save: saveAll, discard: () => renderInstSettings(fp) };
+  S.guard = { fp, id, what: `“${x.name}”`, dirty: () => document.body.contains(el) && (formDirty() || envDirty() || sideDirty()), save: saveAll, discard: () => renderInstSettings(fp) };
   const guarded = (f) => async () => { if (await confirmLeave()) f(); };
   on('files', guarded(() => showTab(fp, 'files')));
   const saveForm = async () => {
@@ -409,6 +427,7 @@ function renderInstSettings(fp) {
         curId = r.id;
         curDir = r.dir_shown;
         dropConsole(fp, id);
+        if (curId !== id && S.settings.sideStats?.[fp]?.[id]) { setSideStats(fp, curId, sideStatsOf(fp, id)); setSideStats(fp, id, null); }
         if (c.inst === id) c.inst = curId;
         if (S.guard?.id === id) S.guard.id = curId;
       } catch (_) {
@@ -492,6 +511,7 @@ async function deleteInstance(fp, id) {
   try {
     await req(fp, { op: 'delete_instance', id, trash_files: k === 'trash' });
     dropConsole(fp, id);
+    setSideStats(fp, id, null);
     toast(`Deleted ${x.name}`);
     select(fp, null);
   } catch (_) {}
@@ -556,7 +576,7 @@ async function newInstanceDialog(fp, prefill = null) {
       ${g.install === 'package' && f.source === 'install' ? `<div class="row" style="margin-top:12px"><button class="btn small" data-pkg>Choose the package…</button><span class="mono small">${f.pkg ? `${esc(f.pkg.name)} · ${fmtBytes(f.pkg.size)}` : '<span class="muted">ferrite-arm64.tar.gz</span>'}</span></div>` : ''}
       ${picksBranch() ? `<label class="field">Branch</label>
         <div class="row" style="flex-wrap:nowrap"><select class="n-branch">${branchOptions(f.branches || [{ name: 'public' }], f.branch || 'public')}</select><button class="btn" data-branches ${f.branchesBusy ? 'disabled' : ''}>${f.branchesBusy ? 'Asking Steam…' : f.branches ? 'Refresh' : 'Show all branches'}</button></div>
-        <div class="muted small n-branch-note ${f.branchesErr ? 'bad' : ''}" style="margin-top:6px">${esc(f.branchesErr || (f.branches ? 'Players need the same branch of the game to join.' : 'The device asks Steam which there are (staging and others); the first time, it gets SteamCMD for that.'))}</div>` : ''}
+        <div class="muted small n-branch-note ${f.branchesErr ? 'bad' : ''}" style="margin-top:6px">${esc(f.branchesErr || (f.branches ? 'Players need the same branch of the game to join.' : ''))}</div>` : ''}
       <div class="form2">
         <div><label class="field">Identity</label><input type="text" class="n-id mono" maxlength="40" value="${esc(f.identity)}" spellcheck="false" autocapitalize="off"></div>
         <div><label class="field">Runs as</label>${full ? `<select class="n-user">${users.map((u) => `<option ${u.name === f.runAs ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : `<input type="text" value="${esc(c.agentUser || '')}" disabled>`}</div>
@@ -870,7 +890,7 @@ function renderTaskWindow(full = false) {
       <div class="row" style="flex-wrap:nowrap;margin-top:8px"><span class="t-line small ${t.state === 'failed' ? 'bad' : 'muted'}"></span><span class="spacer"></span><span class="t-pct small mono"></span></div>
       <button class="ghost small t-toggle" aria-expanded="${t.expanded}">${t.expanded ? 'Hide details' : 'Show details'}</button>
       ${t.expanded ? '<pre class="task-log"></pre>' : ''}
-      ${t.state === 'running' ? '<p class="muted small" style="margin:12px 0 0">You can close this: the install goes on in the background. Its progress stays in the sidebar, under the device.</p>' : ''}
+      ${t.state === 'running' ? '<p class="muted small" style="margin:12px 0 0">The install goes on if you close this.</p>' : ''}
       <div class="actions">${t.state === 'running' ? '<button class="btn primary" data-bg>Continue in the background</button>'
         : t.state === 'done' ? '<button class="btn" data-x>Close</button><button class="btn primary" data-open>Open it</button>'
         : '<button class="btn" data-dismiss>Dismiss</button><button class="btn primary" data-retry>Change and try again</button>'}</div>`;
@@ -962,7 +982,7 @@ async function transferDialog(fp, id, move) {
   const verb = move ? 'Move' : 'Copy';
   if (!targets.length) return toast('Add another device first: instances go from one device to another.', true);
   const m = modal(`<h2>${verb} “${esc(x.name)}” to another device</h2>
-    <p class="muted" style="margin-top:0">${move ? 'The instance is sent to the other device, then removed here (its folder goes to the trash).' : 'A full copy goes to the other device, as a new instance there.'} The two devices connect to each other directly, each checking the other's ID; the files don't go through this PC.</p>
+    <p class="muted" style="margin-top:0">${move ? 'The instance is sent to the other device, then removed here (its folder goes to the trash).' : 'A full copy goes to the other device, as a new instance there.'}</p>
     ${instUp(c, id) ? `<div class="warn">“${esc(x.name)}” is running. It has to be stopped first, so the copy is consistent. <button class="btn small" data-stop style="margin-left:8px">Stop it</button></div>` : ''}
     <label class="field">To</label>
     <select class="t-dev">${targets.map(({ d, why }) => `<option value="${esc(d.fingerprint)}" ${why ? 'disabled' : ''}>${esc(d.name)}${why ? ` (${esc(why)})` : ''}</option>`).join('')}</select>

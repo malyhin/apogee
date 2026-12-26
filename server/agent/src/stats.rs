@@ -26,11 +26,12 @@ fn cpu_times() -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// The device's memory in KiB.
-pub fn mem_total_kb() -> u64 {
+/// The device's memory in bytes.
+pub fn mem_total() -> u64 {
     meminfo().get("MemTotal").copied().unwrap_or(0)
 }
 
+/// /proc/meminfo, in bytes.
 fn meminfo() -> std::collections::HashMap<String, u64> {
     std::fs::read_to_string("/proc/meminfo")
         .unwrap_or_default()
@@ -234,6 +235,13 @@ fn count_cores(cpuinfo: &str) -> u32 {
 
 #[cfg(test)]
 mod core_tests {
+    #[test]
+    fn memory_is_in_bytes() {
+        let text = std::fs::read_to_string("/proc/meminfo").unwrap();
+        let kb: u64 = text.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse().ok()).unwrap();
+        assert_eq!(super::mem_total(), kb * 1024);
+    }
+
     #[test]
     fn counts_physical_cores() {
         // 2 cores with 2 threads each

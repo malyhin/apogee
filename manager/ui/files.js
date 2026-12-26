@@ -121,6 +121,7 @@ function buildFiles(fp) {
         <button class="ghost icon-btn" data-fm="up" title="Up one folder (Backspace)">${ICON_UP}</button>
         <div class="crumbs"></div>
         <span class="spacer"></span>
+        <input type="search" class="fm-q" placeholder="Search" title="Ctrl+F · * stands for anything, as in *.json" aria-label="Search this folder and the ones in it" spellcheck="false">
         <button class="ghost icon-btn" data-fm="refresh" title="Refresh">${ICON_REFRESH}</button>
         <button class="btn small" data-fm="new">New</button>
         <button class="btn small" data-fm="upload">Upload</button>
@@ -152,6 +153,12 @@ function buildFiles(fp) {
   hid.checked = st.showHidden;
   hid.onchange = () => { st.showHidden = hid.checked; renderRows(fp); };
   const rows = $('.fm-rows', view);
+  const q = $('.fm-q', view);
+  q.oninput = () => setSearch(fp, q.value);
+  q.onkeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); clearSearch(fp); rows.focus(); }
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); rows.focus(); filesKey(fp, new KeyboardEvent('keydown', { key: 'ArrowDown' })); }
+  };
   rows.addEventListener('keydown', (e) => filesKey(fp, e));
   rows.addEventListener('contextmenu', (e) => { if (e.target === rows) { e.preventDefault(); clearSel(fp); rowMenu(fp, e); } });
   rows.addEventListener('mousedown', (e) => { if (e.target === rows) { clearSel(fp); rows.focus(); } });
@@ -205,8 +212,10 @@ async function openDir(fp, path, keepSel = false) {
       return;
     }
   }
-  const names = new Set(st.entries.map((e) => e.name));
-  for (const n of [...st.sel]) if (!names.has(n)) st.sel.delete(n);
+  // the same folder read again keeps its search, and searches again; another folder starts without one
+  if (!st.q || st.searchedIn !== st.path) clearSearch(fp, false);
+  if (st.q && has(c, 'file_search')) searchDevice(fp); // (the selection waits for what it finds)
+  else { if (st.q) st.found = foundHere(st); pruneSel(st); }
   renderCrumbs(fp);
   renderRows(fp);
   $('.fm-trashbar', view).hidden = !(inTrash(st.path) || st.path === st.trash);
@@ -236,8 +245,95 @@ function trashLabel(dir, e) {
   return `Deleted ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
+/** What the list holds: the folder's items, or what a search found (named by their path from the folder). */
+const listed = (st) => st.found || st.entries;
 function visibleEntries(st) {
-  return st.entries.filter((e) => st.showHidden || !e.name.startsWith('.'));
+  return listed(st).filter((e) => st.showHidden || !/(^|\/)\./.test(e.name));
+}
+function pruneSel(st) {
+  const names = new Set(listed(st).map((e) => e.name));
+  for (const n of [...st.sel]) if (!names.has(n)) st.sel.delete(n);
+}
+/** The selection as paths. Something inside a selected folder goes with that folder. */
+function selPaths(st) {
+  const all = [...st.sel].map((n) => joinPath(st.path, n));
+  return all.filter((p) => !all.some((o) => p.startsWith(`${o}/`)));
+}
+
+/* ---------------- search: this folder at once, the ones in it by the device ---------------- */
+function setSearch(fp, text) {
+  const c = S.conn[fp];
+  const st = filesState(c);
+  const q = text.trim().toLowerCase();
+  if (q === (st.q || '')) return;
+  stopSearch(fp);
+  st.sel.clear();
+  st.q = q;
+  st.searchedIn = st.path;
+  st.found = null;
+  st.foundMore = st.searching = false;
+  st.searchErr = null;
+  if (q) {
+    st.found = foundHere(st);
+    st.searching = has(c, 'file_search');
+    if (st.searching) st.searchTimer = setTimeout(() => searchDevice(fp), 250);
+  }
+  renderRows(fp);
+}
+/** The open folder's own items that fit the search, told apart as the device does it. */
+function foundHere(st) {
+  const plain = (t) => t.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const like = new RegExp(st.q.includes('*') ? `^${st.q.split('*').map(plain).join('.*')}$` : plain(st.q), 's');
+  return st.entries.filter((e) => like.test(e.name.toLowerCase()));
+}
+function clearSearch(fp, draw = true) {
+  const st = filesState(S.conn[fp]);
+  const q = $('[data-view=files] .fm-q', S.conn[fp].root);
+  if (q) q.value = '';
+  if (!st.q) return;
+  if (draw) return setSearch(fp, '');
+  stopSearch(fp);
+  st.q = '';
+  st.found = null;
+  st.searching = false;
+}
+function stopSearch(fp) {
+  const st = filesState(S.conn[fp]);
+  clearTimeout(st.searchTimer);
+  if (st.run?.job) req(fp, { op: 'stop_job', job: st.run.job }, true).catch(() => {});
+  st.run = null;
+}
+async function searchDevice(fp) {
+  const c = S.conn[fp];
+  const st = filesState(c);
+  if (!has(c, 'file_search')) return;
+  stopSearch(fp);
+  const run = (st.run = {}); // only the newest one's answer counts
+  try {
+    const { job } = await req(fp, { op: 'search_files', path: st.path, query: st.q }, true);
+    run.job = job;
+    const done = new Promise((resolve, reject) => followJob(c, job, (e) => { if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); } }));
+    if (st.run !== run) req(fp, { op: 'stop_job', job }, true).catch(() => {});
+    const r = await done;
+    if (st.run !== run) return;
+    st.found = r.entries;
+    st.foundMore = r.truncated;
+    st.searchErr = null;
+  } catch (e) {
+    if (st.run !== run) return;
+    st.searchErr = String(e);
+  }
+  st.run = null;
+  st.searching = false;
+  pruneSel(st);
+  if (S.conn[fp] === c) renderRows(fp);
+}
+
+/** The line under the list. */
+function countText(st, list) {
+  const n = list.length, hidden = listed(st).length - n;
+  const what = !st.q ? `${n} item${n === 1 ? '' : 's'}` : st.searching ? `${n} found, searching…` : st.foundMore ? `The nearest ${n}: search for something more exact to see others` : `${n} found`;
+  return `${what}${hidden ? ` (${hidden} hidden)` : ''}${st.sel.size ? ` · ${st.sel.size} selected` : ''}`;
 }
 
 function renderRows(fp) {
@@ -251,12 +347,12 @@ function renderRows(fp) {
     ? list.map((e) => {
         const p = joinPath(st.path, e.name);
         return `<div class="fm-row ${st.sel.has(e.name) ? 'sel' : ''} ${p === openPath ? 'open' : ''} ${e.is_dir ? 'dir' : ''}" data-name="${esc(e.name)}" ${e.is_dir ? `data-drop-dir="${esc(p)}"` : ''} title="${esc(e.name)} · ${fmtMode(e.mode)}${e.is_link ? ' · link' : ''}">
-          <span class="fm-name"><span class="fm-icon">${e.is_dir ? ICON_DIR : ICON_FILE}</span><span class="fm-text ${e.is_link ? 'link' : ''}">${esc(trashLabel(st.path, e))}</span></span>
+          <span class="fm-name"><span class="fm-icon">${e.is_dir ? ICON_DIR : ICON_FILE}</span><span class="fm-text ${e.is_link ? 'link' : ''}">${esc(e.name.includes('/') ? baseName(e.name) : trashLabel(st.path, e))}</span>${e.name.includes('/') ? `<span class="fm-in">${esc(parentOf(`/${e.name}`).slice(1))}</span>` : ''}</span>
           <span class="fm-size">${e.is_dir ? '' : fmtBytes(e.size)}</span><span class="fm-date">${fmtDate(e.modified_unix)}</span></div>`;
       }).join('')
+    : st.q ? `<div class="fm-empty ${st.searchErr ? 'danger-text' : 'muted'}">${st.searching ? 'Searching…' : esc(st.searchErr || (listed(st).length ? 'Only hidden files found.' : 'Nothing found.'))}</div>`
     : `<div class="fm-empty muted">${inTrash(st.path) ? 'The trash is empty.' : 'This folder is empty. Drop files here to upload them.'}</div>`;
-  const hidden = st.entries.length - list.length;
-  $('.fm-count', view).textContent = `${list.length} item${list.length === 1 ? '' : 's'}${hidden ? ` (${hidden} hidden)` : ''}${st.sel.size ? ` · ${st.sel.size} selected` : ''}`;
+  $('.fm-count', view).textContent = countText(st, list);
   $('[data-fm=download]', view).disabled = !st.sel.size;
   $('[data-fm=up]', view).disabled = st.path === '/';
   $$('.fm-row', rows).forEach((r) => {
@@ -276,9 +372,7 @@ function paintSel(fp) {
   const st = filesState(c);
   const view = $('[data-view=files]', c.root);
   $$('.fm-row', view).forEach((r) => r.classList.toggle('sel', st.sel.has(r.dataset.name)));
-  const list = visibleEntries(st);
-  const hidden = st.entries.length - list.length;
-  $('.fm-count', view).textContent = `${list.length} item${list.length === 1 ? '' : 's'}${hidden ? ` (${hidden} hidden)` : ''}${st.sel.size ? ` · ${st.sel.size} selected` : ''}`;
+  $('.fm-count', view).textContent = countText(st, visibleEntries(st));
   $('[data-fm=download]', view).disabled = !st.sel.size;
 }
 
@@ -329,11 +423,11 @@ function startDrag(fp, down, onClick) {
       document.body.appendChild(ghost);
     }
     const copy = e.ctrlKey;
-    ghost.textContent = `${copy ? 'Copy' : 'Move'} ${st.sel.size === 1 ? [...st.sel][0] : `${st.sel.size} items`}`;
+    ghost.textContent = `${copy ? 'Copy' : 'Move'} ${st.sel.size === 1 ? baseName([...st.sel][0]) : `${st.sel.size} items`}`;
     ghost.style.transform = `translate(${e.clientX + 14}px, ${e.clientY + 10}px)`;
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drop-dir]');
     const dir = el?.dataset.dropDir;
-    const ok = dir && ![...st.sel].some((n) => dir === joinPath(st.path, n) || dir.startsWith(joinPath(st.path, n) + '/')) && dir !== st.path;
+    const ok = dir && ![...st.sel].some((n) => dir === joinPath(st.path, n) || dir.startsWith(joinPath(st.path, n) + '/')) && [...st.sel].some((n) => parentOf(joinPath(st.path, n)) !== dir);
     if (target !== (ok ? el : null)) {
       target?.classList.remove('drop-on');
       target = ok ? el : null;
@@ -354,7 +448,7 @@ function startDrag(fp, down, onClick) {
 
 async function transferSel(fp, dest, copy, paths) {
   const st = filesState(S.conn[fp]);
-  const items = paths || [...st.sel].map((n) => joinPath(st.path, n));
+  const items = paths || selPaths(st);
   if (!items.length) return;
   try {
     await deviceJob(fp, { op: 'transfer', paths: items, dest_dir: dest, copy }, `${copy ? 'Copying' : 'Moving'} ${items.length === 1 ? baseName(items[0]) : `${items.length} items`} to ${baseName(dest)}`);
@@ -382,6 +476,8 @@ function filesKey(fp, e) {
   else if (k === 'Backspace' || (k === 'ArrowUp' && e.altKey)) { e.preventDefault(); openDir(fp, parentOf(st.path)); }
   else if (k === 'F2' && st.sel.size === 1) renameSel(fp);
   else if (k === 'Delete') deleteSel(fp, e.shiftKey);
+  else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'f') { e.preventDefault(); const q = $('[data-view=files] .fm-q', S.conn[fp].root); q.focus(); q.select(); }
+  else if (k === 'Escape') clearSearch(fp);
   else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'a') { e.preventDefault(); names.forEach((n) => st.sel.add(n)); paintSel(fp); }
   else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'c') clip(fp, false);
   else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'x') clip(fp, true);
@@ -392,7 +488,7 @@ function filesKey(fp, e) {
 function clip(fp, cut) {
   const st = filesState(S.conn[fp]);
   if (!st.sel.size) return;
-  S.clip = { fp, cut, paths: [...st.sel].map((n) => joinPath(st.path, n)) };
+  S.clip = { fp, cut, paths: selPaths(st) };
   toast(`${cut ? 'Cut' : 'Copied'} ${S.clip.paths.length === 1 ? baseName(S.clip.paths[0]) : `${S.clip.paths.length} items`}: paste in another folder`);
 }
 async function paste(fp) {
@@ -426,10 +522,11 @@ function menu(anchor, items, at) {
 function rowMenu(fp, e) {
   const st = filesState(S.conn[fp]);
   const sel = [...st.sel];
-  const one = sel.length === 1 ? st.entries.find((x) => x.name === sel[0]) : null;
+  const one = sel.length === 1 ? listed(st).find((x) => x.name === sel[0]) : null;
   const trash = inTrash(st.path) || st.path === st.trash;
   const items = [];
   if (one) items.push([one.is_dir ? 'Open' : 'Edit', () => openEntry(fp, one.name)]);
+  if (one?.name.includes('/')) items.push(['Show in its folder', () => showInFolder(fp, one.name)]);
   if (sel.length) items.push(['Download', () => downloadSel(fp)]);
   if (one && !one.is_dir && isArchive(one.name)) items.push(['Unpack here', () => unpack(fp, one.name)]);
   if (items.length) items.push('-');
@@ -441,15 +538,27 @@ function rowMenu(fp, e) {
   menu(null, items, { x: e.clientX, y: e.clientY });
 }
 
+/** Opens the folder a found item is in, with the item selected. */
+async function showInFolder(fp, name) {
+  const st = filesState(S.conn[fp]);
+  const p = joinPath(st.path, name);
+  await openDir(fp, parentOf(p));
+  if (st.path !== parentOf(p)) return;
+  st.sel.add(baseName(p));
+  st.anchor = baseName(p);
+  paintSel(fp);
+  $('[data-view=files] .fm-row.sel', S.conn[fp].root)?.scrollIntoView({ block: 'nearest' });
+}
+
 async function openEntry(fp, name) {
   const st = filesState(S.conn[fp]);
-  const e = st.entries.find((x) => x.name === name);
+  const e = listed(st).find((x) => x.name === name);
   if (!e) return;
   const p = joinPath(st.path, name);
   if (e.is_dir) return openDir(fp, p);
   if (e.size > 3 * 1024 * 1024) {
-    const k = await choose(`${name} is ${fmtBytes(e.size)}`, 'Too large to edit here. You can download it instead.', [['x', 'Cancel'], ['dl', 'Download', true]]);
-    if (k === 'dl') downloadItems(fp, [{ path: p, is_dir: false }], name);
+    const k = await choose(`${baseName(name)} is ${fmtBytes(e.size)}`, 'Too large to edit here. You can download it instead.', [['x', 'Cancel'], ['dl', 'Download', true]]);
+    if (k === 'dl') downloadItems(fp, [{ path: p, is_dir: false }], baseName(name));
     return;
   }
   openEditor(fp, p);
@@ -462,6 +571,7 @@ async function newItem(fp, folder) {
   if (name.includes('/')) return toast('A name can’t contain "/"', true);
   try {
     await req(fp, folder ? { op: 'make_dir', path: joinPath(st.path, name) } : { op: 'create_file', path: joinPath(st.path, name) });
+    clearSearch(fp, false);
     st.sel.clear();
     st.sel.add(name);
     st.anchor = name;
@@ -473,17 +583,17 @@ async function newItem(fp, folder) {
 async function renameSel(fp) {
   const st = filesState(S.conn[fp]);
   const [name] = [...st.sel];
-  const to = await askText('Rename', 'New name', name, 'Rename');
-  if (!to || to === name) return;
+  const to = await askText('Rename', 'New name', baseName(name), 'Rename');
+  if (!to || to === baseName(name)) return;
   if (to.includes('/')) return toast('A name can’t contain "/"', true);
   try {
-    const from = joinPath(st.path, name);
-    await req(fp, { op: 'rename', from, to: joinPath(st.path, to) });
-    for (const ed of st.editors) if (ed.path === from) { ed.path = joinPath(st.path, to); ed.name = to; }
+    const from = joinPath(st.path, name), dest = joinPath(parentOf(from), to);
+    await req(fp, { op: 'rename', from, to: dest });
+    for (const ed of st.editors) if (ed.path === from) { ed.path = dest; ed.name = to; }
     renderEditorTabs(fp);
     st.sel.clear();
-    st.sel.add(to);
-    st.anchor = to;
+    st.anchor = name.slice(0, name.length - baseName(name).length) + to;
+    st.sel.add(st.anchor);
     openDir(fp, st.path, true);
   } catch (_) {}
 }
@@ -491,7 +601,7 @@ async function renameSel(fp) {
 /** Delete moves to the trash, with Undo; in the trash, Delete removes for good after asking. */
 async function deleteSel(fp, forever) {
   const st = filesState(S.conn[fp]);
-  const paths = [...st.sel].map((n) => joinPath(st.path, n));
+  const paths = selPaths(st);
   if (!paths.length) return;
   const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
   const here = inTrash(st.path) || st.path === st.trash;
@@ -525,7 +635,7 @@ async function emptyTrash(fp) {
 async function unpack(fp, name) {
   const st = filesState(S.conn[fp]);
   try {
-    const r = await deviceJob(fp, { op: 'extract', archive: joinPath(st.path, name), dest_dir: st.path }, `Unpacking ${name}`);
+    const r = await deviceJob(fp, { op: 'extract', archive: joinPath(st.path, name), dest_dir: parentOf(joinPath(st.path, name)) }, `Unpacking ${baseName(name)}`);
     await openDir(fp, st.path);
     toast(`Unpacked into ${baseName(r.dir)}`);
   } catch (e) { toast(String(e), true); }
@@ -563,7 +673,7 @@ async function uploadPaths(fp, locals, dir) {
 
 function downloadSel(fp) {
   const st = filesState(S.conn[fp]);
-  const items = [...st.sel].map((n) => { const e = st.entries.find((x) => x.name === n); return { path: joinPath(st.path, n), is_dir: !!e?.is_dir }; });
+  const items = selPaths(st).map((path) => ({ path, is_dir: !!listed(st).find((x) => joinPath(st.path, x.name) === path)?.is_dir }));
   if (!items.length) return;
   const single = items.length === 1;
   const name = single ? baseName(items[0].path) + (items[0].is_dir ? '.zip' : '') : `${baseName(st.path) === '/' ? S.conn[fp].info.name : baseName(st.path)}.zip`;
@@ -797,7 +907,7 @@ async function saveEditor(fp, force = false) {
     if (ed.model) ed.saved = version; else ed.textDirty = false;
     renderEditorTabs(fp);
     updateStatus(fp);
-    if (st.path === parentOf(ed.path)) openDir(fp, st.path, true);
+    if (st.path === parentOf(ed.path) && !st.q) openDir(fp, st.path, true);
     modsFileSaved(fp, ed.path);
     return true;
   } catch (e) {

@@ -32,6 +32,8 @@ const DEFAULT_SETTINGS = {
   editorMinimap: true,
   uiScale: 100, // percent, 50 to 150: the whole window's size
   sidebarWidth: 264, // px, dragged at the sidebar's edge
+  chartDetails: false, // the device overview's chart is expanded
+  sideStats: {}, // fingerprint -> instance -> the figures under its name in the sidebar (see SIDE_STATS)
 };
 const SIDEBAR_MIN = 200, SIDEBAR_MAX = 480;
 
@@ -265,6 +267,37 @@ function deviceStatus(d) {
   return d.online ? { dot: 'online', sub: 'online' } : { dot: '', sub: 'not seen on the network' };
 }
 
+/* What an instance can show under its name while it runs, as chosen in its settings: [key, label, text, Rust only] */
+const SIDE_STATS = [
+  ['fps', 'FPS', ({ game }) => game?.fps != null && `${game.fps.toFixed(0)} FPS`, true],
+  ['players', 'Players', ({ game }) => game?.players != null && `${game.players}/${game.max_players ?? '–'} players`, true],
+  ['uptime', 'Uptime', ({ proc }) => proc && `up ${fmtDur(proc.uptime_secs)}`],
+  ['memory', 'Memory', ({ proc }) => proc && fmtBytes(proc.rss)],
+  ['cpu', 'CPU', ({ proc, threads }) => proc && `${fmtPct(proc.cpu_percent / threads)} CPU`],
+  ['entities', 'Entities', ({ game }) => game?.entities != null && `${game.entities.toLocaleString()} entities`, true],
+];
+const sideStatsOf = (fp, id) => S.settings.sideStats?.[fp]?.[id] || ['fps'];
+/** Sets an instance's sidebar figures (null: forgets them). */
+function setSideStats(fp, id, keys) {
+  const mine = { ...(S.settings.sideStats?.[fp] || {}) };
+  if (keys) mine[id] = keys; else delete mine[id];
+  setSettings({ sideStats: { ...S.settings.sideStats, [fp]: mine } });
+}
+/** Writes the figures into the sidebar as it stands (they change every 2 seconds). */
+function paintSideStats(fp) {
+  const c = S.conn[fp];
+  for (const b of $$('#device-list .inst-item[data-inst]')) {
+    if (b.dataset.fp !== fp) continue;
+    const id = b.dataset.inst;
+    const live = c && instUp(c, id) && c.stats?.instances?.find((k) => k.id === id);
+    const now = { game: live?.game, proc: live?.process, threads: c?.stats?.system?.cpu_cores?.length || 1 };
+    const on = live ? sideStatsOf(fp, id) : [];
+    const box = $('.side-stats', b);
+    box.innerHTML = SIDE_STATS.filter(([k]) => on.includes(k)).map(([, , text]) => text(now)).filter(Boolean).map((t) => `<span>${esc(t)}</span>`).join('');
+    box.hidden = !box.firstChild;
+  }
+}
+
 function renderSidebar() {
   const list = $('#device-list');
   if (!S.devices.known.length) {
@@ -279,7 +312,7 @@ function renderSidebar() {
       // a connected device lists its instances under it
       const insts = c?.info.setup_done && c.list ? c.list.map((x) => {
         const state = instState(c, x.id);
-        return `<button class="inst-item ${here && c.inst === x.id ? 'active' : ''}" data-fp="${esc(d.fingerprint)}" data-inst="${esc(x.id)}" title="${esc(x.description || x.name)}"><span class="dot ${state === 'stopped' ? '' : state}"></span><span class="name">${esc(x.name)}</span></button>`;
+        return `<button class="inst-item ${here && c.inst === x.id ? 'active' : ''}" data-fp="${esc(d.fingerprint)}" data-inst="${esc(x.id)}" title="${esc(x.description || x.name)}"><span class="dot ${state === 'stopped' ? '' : state}"></span><span class="meta"><span class="name">${esc(x.name)}</span><span class="side-stats" hidden></span></span></button>`;
       }).join('') + tasksOf(d.fingerprint).map((t) => `<button class="inst-item task ${t.state}" data-task="${t.key}" title="${t.state === 'failed' ? 'Install failed: click for details' : 'Installing: click for progress'}"><span class="dot ${t.state === 'failed' ? 'crashed' : 'starting'}"></span><span class="name">${esc(t.name)}</span><span class="t-pct">${taskPct(t)}</span></button>`).join('') : '';
       return `<button class="dev-item ${here && !c?.inst ? 'active' : ''}" data-fp="${esc(d.fingerprint)}" title="${esc(d.description || '')}">
         <span class="dot ${st.dot}"></span>
@@ -287,6 +320,7 @@ function renderSidebar() {
       </button>${insts ? `<div class="inst-list">${insts}</div>` : ''}`;
     })
     .join('');
+  for (const fp of Object.keys(S.conn)) paintSideStats(fp);
   $$('.dev-item', list).forEach((b) => (b.onclick = () => select(b.dataset.fp, null)));
   $$('.inst-item', list).forEach((b) => (b.onclick = () => (b.dataset.task ? showTask(b.dataset.task) : select(b.dataset.fp, b.dataset.inst))));
 }
@@ -493,7 +527,7 @@ function homePage() {
 function restartingPage(d) {
   const el = document.createElement('div');
   el.className = 'page';
-  el.innerHTML = `<div class="center" style="max-width:480px;text-align:center"><h1 class="greeting" style="font-size:28px">${esc(d.name)}</h1><p class="lede">${S.restarting[d.fingerprint] === 'update' ? 'The agent is installing its update and restarting. Your servers keep running. Reconnecting…' : 'The agent is restarting with the new settings. Reconnecting…'}</p><div class="progress"><i style="width:100%;opacity:.35"></i></div></div>`;
+  el.innerHTML = `<div class="center" style="max-width:480px;text-align:center"><h1 class="greeting" style="font-size:28px">${esc(d.name)}</h1><p class="lede">${S.restarting[d.fingerprint] === 'update' ? 'The agent is installing its update and restarting. Reconnecting…' : 'The agent is restarting with the new settings. Reconnecting…'}</p><div class="progress"><i style="width:100%;opacity:.35"></i></div></div>`;
   return el;
 }
 
@@ -561,7 +595,12 @@ async function loadStatus(fp) {
     c.agentUser = r.agent_user;
     c.limitsSupport = r.limits;
     c.threads = r.threads;
+    // agents up to 1.2.0 said 1024 times too much, and the limits set by it are as much too large
     c.memTotal = r.mem_total;
+    if (!has(c, 'file_search')) {
+      c.memTotal /= 1024;
+      for (const { limits: l } of c.list) if (l?.memory_mb * 2 ** 20 > c.memTotal) l.memory_mb = l.memory_mb >= 256 * 1024 ? Math.round(l.memory_mb / 1024) : 0;
+    }
     if (!c.histSettings) historySettings(fp).then(() => { if (S.selected === fp && c.root) { if (c.tab === 'overview') renderOverview(fp); if (c.tab === 'ioverview') renderInstOverview(fp); } });
     for (const x of r.instances) if (x.status) c.st[x.id] = x.status;
   } catch (_) {
@@ -832,7 +871,7 @@ function updateConsoleBar(fp) {
   $('.dot', bar).className = `dot ${st}`;
   $('.t-status', bar).textContent = `${x?.name || 'Server'}: ${stateLabel[st]}`;
   const note = $('.t-note', bar);
-  if (instUp(c, id)) note.innerHTML = `<span class="muted">Type commands here, as in the server's own console</span>`;
+  if (instUp(c, id)) note.innerHTML = '';
   else {
     note.innerHTML = `<span class="muted">The server is off, so typing does nothing.</span> <button class="btn primary small" style="margin-left:8px">Start</button>`;
     $('button', note).onclick = () => req(fp, { op: 'server_start', instance: id }).catch(() => {});
@@ -845,13 +884,29 @@ function push(arr, v) {
   while (arr.length > historyLen()) arr.shift();
 }
 
-/** The overview's one chart: a line over the history, with three quiet grid lines and their values. */
+/* Where the pointer is, for the charts' crosshair: they're drawn again every 2 seconds, on a new canvas each time. */
+const pointer = { x: -1, y: -1, chart: null };
+document.addEventListener('pointermove', (e) => {
+  pointer.x = e.clientX; pointer.y = e.clientY;
+  const on = e.target.closest?.('canvas.chart') || null;
+  const was = pointer.chart;
+  pointer.chart = on;
+  if (was && was !== on) was.redraw?.();
+  on?.redraw?.();
+});
+document.documentElement.addEventListener('pointerleave', () => { pointer.x = pointer.y = -1; const was = pointer.chart; pointer.chart = null; was?.redraw?.(); });
+
+/** When a chart's point was: its time, with the day where the chart is longer than one. */
+const fmtPoint = (unix, step) => new Date(unix * 1000).toLocaleString([], step < 60 ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : step < 600 ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
 /**
  * Draws a series on a canvas, newest at the right. Live series fill the chart's time span as they arrive;
- * history series (`span` = their length) fill it entirely. Missing points (null) leave gaps.
+ * history series (`span` = their length) fill it entirely. Missing points (null) leave gaps. `lines`: how many parts
+ * the grid has. `at(i)`: when point i was; with it, the point under the pointer is read out.
  */
-function drawChart(canvas, data, max, fmt, span = null) {
+function drawChart(canvas, data, max, fmt, { span = null, lines = 2, at = null } = {}) {
   if (!canvas) return;
+  canvas.redraw = () => canvas.isConnected && drawChart(canvas, data, max, fmt, { span, lines, at });
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w || !h) return;
@@ -866,13 +921,13 @@ function drawChart(canvas, data, max, fmt, span = null) {
   const labelW = 56, top = 8, bottom = h - 4, right = w - labelW;
   g.font = `12px ${v('--mono')}`;
   g.textBaseline = 'middle';
-  for (let k = 0; k <= 2; k++) {
-    const y = top + ((bottom - top) * k) / 2;
+  for (let k = 0; k <= lines; k++) {
+    const y = top + ((bottom - top) * k) / lines;
     g.strokeStyle = v('--border');
     g.lineWidth = 1;
     g.beginPath(); g.moveTo(0, Math.round(y) + 0.5); g.lineTo(right, Math.round(y) + 0.5); g.stroke();
     g.fillStyle = v('--muted');
-    g.fillText(fmt(m * (1 - k / 2)), right + 8, y);
+    g.fillText(fmt(m * (1 - k / lines)), right + 8, y);
   }
   if (!pts.length) return;
   const n = span ?? historyLen();
@@ -900,7 +955,44 @@ function drawChart(canvas, data, max, fmt, span = null) {
     g.globalAlpha = 0.08; g.fillStyle = accent; g.fill(); g.globalAlpha = 1;
   }
   const last = data[data.length - 1];
-  if (last != null && span == null) { g.beginPath(); g.arc(right, yOf(last), 3, 0, Math.PI * 2); g.fillStyle = accent; g.fill(); }
+  const dot = (x, y, r) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = accent; g.fill(); };
+  if (last != null && span == null) dot(right, yOf(last), 3);
+  // the crosshair, on the nearest point that has a value
+  if (!at || document.elementFromPoint(pointer.x, pointer.y) !== canvas) return;
+  const box = canvas.getBoundingClientRect();
+  const px = ((pointer.x - box.left) / box.width) * w;
+  let i = -1;
+  data.forEach((val, k) => { if (val != null && (i < 0 || Math.abs(x0 + k * step - px) < Math.abs(x0 + i * step - px))) i = k; });
+  const x = x0 + i * step;
+  if (px > right + 8 || Math.abs(x - px) > Math.max(24, step * 2)) return;
+  g.strokeStyle = v('--border-strong');
+  g.lineWidth = 1;
+  g.beginPath(); g.moveTo(Math.round(x) + 0.5, top); g.lineTo(Math.round(x) + 0.5, bottom); g.stroke();
+  g.lineWidth = 2;
+  g.strokeStyle = v('--panel');
+  dot(x, yOf(data[i]), 5); g.stroke();
+  const value = fmt(data[i], true), time = fmtPoint(at(i), at(1) - at(0));
+  const font = (weight) => { g.font = `${weight} 12px ${v('--sans')}`; };
+  font(600);
+  const vw = g.measureText(value).width;
+  font(400);
+  const bw = vw + 8 + g.measureText(time).width + 20;
+  const bx = Math.max(0, Math.min(right - bw, x + 10 + bw > right ? x - 10 - bw : x + 10));
+  g.fillStyle = v('--panel-2');
+  g.strokeStyle = v('--border-strong');
+  g.lineWidth = 1;
+  g.beginPath(); g.roundRect(bx + 0.5, top + 0.5, bw, 26, 6); g.fill(); g.stroke();
+  g.fillStyle = v('--muted');
+  g.fillText(time, bx + 10 + vw + 8, top + 14);
+  font(600);
+  g.fillStyle = v('--text');
+  g.fillText(value, bx + 10, top + 14);
+}
+
+/** The options for drawing a chart's series: live, one point every 2 seconds up to now; or from the history `hd`. */
+function chartOpts(data, hd, now) {
+  if (hd) return { span: data.length, at: (i) => hd.from + i * hd.step };
+  return { at: (i) => (now || Date.now() / 1000) - (data.length - 1 - i) * 2 };
 }
 
 const meterClass = (frac, high, full) => (frac >= full ? 'full' : frac >= high ? 'high' : '');
@@ -934,7 +1026,7 @@ function renderOverview(fp) {
         <div class="row" style="margin-top:12px">${up ? `<button class="btn small" data-quick="server_stop">Stop</button>` : `<button class="btn small primary" data-quick="server_start">Start</button>`}<span class="spacer"></span><span class="muted small">${up && live?.process ? fmtBytes(live.process.rss) : ''}</span></div>
       </div>`;
     }).join('')}${taskCards}</div>`
-    : `<div class="card"><p class="muted" style="margin:0">No instances on this device yet. An instance is one game server with its own folder, ports and console; a device can run several.</p></div>`}`;
+    : `<div class="card"><p class="muted" style="margin:0">No instances on this device yet.</p></div>`}`;
   $('[data-act=new-inst]', insts).onclick = () => newInstanceDialog(fp);
   $$('.task-card', insts).forEach((card) => {
     card.onclick = () => showTask(card.dataset.task);
@@ -953,7 +1045,7 @@ function renderOverview(fp) {
   const range = rangesFor(c).some(([k]) => k === c.range) ? c.range : 'live';
   const hd = range === 'live' ? null : historyData(fp, null, range, () => S.selected === fp && c.tab === 'overview' && renderOverview(fp));
   const kinds = [
-    { id: 'cpu', label: 'CPU', data: hd ? hd.cpu : c.hist.cpu, max: 100, now: sys ? fmtPct(sys.cpu_percent) : '–', fmt: (x) => `${x.toFixed(0)}%` },
+    { id: 'cpu', label: 'CPU', data: hd ? hd.cpu : c.hist.cpu, max: 100, now: sys ? fmtPct(sys.cpu_percent) : '–', fmt: (x, exact) => (exact ? fmtPct(x) : `${x.toFixed(0)}%`) },
     { id: 'mem', label: 'Memory', data: hd ? hd.mem : c.hist.mem, max: sys?.mem_total, now: fmtBytes(memUsed), fmt: (x) => fmtBytes(x) },
   ];
   const kind = kinds.find((k) => k.id === c.chartKind) || kinds[0];
@@ -966,12 +1058,44 @@ function renderOverview(fp) {
        <div class="card"><h3>Network</h3><div class="big">${fmtRate(sys.net_rx_bps)}<small>in</small></div><div class="stat-sub">${fmtRate(sys.net_tx_bps)} out</div></div>
        ${sys.disks.map((d) => `<div class="card"><h3>Disk <span class="mono">${esc(d.mount)}</span></h3><div class="big">${fmtBytes(d.total - d.used)}<small>free of ${fmtBytes(d.total)}</small></div>${meter(d.used / d.total, 0.85, 0.95)}</div>`).join('')}`
     : '';
+  const open = !!S.settings.chartDetails;
   ov.innerHTML = sys
-    ? `<h2 class="section-label">System</h2>${chartCard(kinds, kind, c, range, note)}<div class="grid sys-grid" style="margin-top:16px">${sysCards}</div>`
+    ? `<h2 class="section-label">System</h2>${chartCard(kinds, kind, c, range, note, { open, html: open ? chartDetails(c, kind, range) : '' })}<div class="grid sys-grid" style="margin-top:16px">${sysCards}</div>`
     : `<h2 class="section-label">System</h2><div class="card"><p class="muted" style="margin:0">Waiting for the first figures…</p></div>`;
   $$('[data-chart]', ov).forEach((b) => (b.onclick = () => { c.chartKind = b.dataset.chart; renderOverview(fp); }));
   $$('[data-range]', ov).forEach((b) => (b.onclick = () => { c.range = b.dataset.range; renderOverview(fp); }));
-  if (sys) drawChart($('[data-chart-canvas]', ov), kind.data || [], kind.max, kind.fmt, hd ? kind.data.length : null);
+  const more = $('[data-chart-more]', ov);
+  if (more) more.onclick = () => { setSettings({ chartDetails: !open }); renderOverview(fp); $('[data-chart-more]', ov)?.focus(); };
+  $$('.cd-row[data-inst]', ov).forEach((b) => (b.onclick = () => select(fp, b.dataset.inst)));
+  if (sys) drawChart($('[data-chart-canvas]', ov), kind.data || [], kind.max, kind.fmt, { ...chartOpts(kind.data || [], hd, s.time_unix), lines: open ? 4 : 2 });
+}
+
+/** What the device's chart shows when it's expanded: the span's figures, each thread, and which instances use it. */
+function chartDetails(c, kind, range) {
+  const s = c.stats, sys = s.system;
+  const vals = (kind.data || []).filter((v) => v != null);
+  const cpu = kind.id === 'cpu';
+  const show = (v) => (vals.length ? kind.fmt(v, true) : '–');
+  const fig = (label, value) => `<div><span class="muted small">${label}</span><b>${value}</b></div>`;
+  const span = range === 'live' ? '' : ` (${(RANGES.find(([k]) => k === range) || [])[1]})`;
+  const figs = [
+    fig(`Average${span}`, show(vals.reduce((a, b) => a + b, 0) / vals.length)),
+    fig(`Highest${span}`, show(Math.max(...vals))),
+    fig(`Lowest${span}`, show(Math.min(...vals))),
+    ...(cpu ? [fig('<span title="How many programs wanted the CPU at once, over 1, 5 and 15 minutes">Load 1 · 5 · 15 min</span>', sys.load.map((l) => l.toFixed(2)).join(' · '))]
+      : [fig('Available', fmtBytes(sys.mem_available)), ...(sys.swap_total ? [fig('Swap', `${fmtBytes(sys.swap_used)} of ${fmtBytes(sys.swap_total)}`)] : [])]),
+  ];
+  // the instances' share of the whole device, and what's left for everything else
+  const all = cpu ? 100 : sys.mem_total;
+  const used = cpu ? sys.cpu_percent : sys.mem_total - sys.mem_available;
+  const users = (s.instances || []).filter((k) => k.process && instOf(c, k.id)).map((k) => ({ id: k.id, name: instOf(c, k.id).name, v: cpu ? k.process.cpu_percent / (sys.cpu_cores.length || 1) : k.process.rss })).sort((a, b) => b.v - a.v);
+  const rest = Math.max(0, used - users.reduce((n, k) => n + k.v, 0));
+  const row = (k) => `<${k.id ? `button data-inst="${esc(k.id)}"` : 'div'} class="cd-row"><span class="cd-name">${esc(k.name)}</span>${meter(k.v / all, 2, 2)}<span class="mono small">${kind.fmt(k.v, true)}</span></${k.id ? 'button' : 'div'}>`;
+  return `<div class="cd">
+    <div class="cd-figs">${figs.join('')}</div>
+    ${cpu && sys.cpu_cores.length ? `<div><h4>Threads now</h4><div class="cd-cores">${sys.cpu_cores.map((p, i) => `<div class="cd-core"><span class="muted small">${i + 1}</span>${meter(p / 100)}<span class="mono small">${p.toFixed(0)}%</span></div>`).join('')}</div></div>` : ''}
+    <div><h4>Used now by</h4>${users.map(row).join('')}${row({ name: users.length ? 'Everything else' : 'The system', v: rest })}</div>
+  </div>`;
 }
 
 /** "6 cores · 12 threads" (or "4 cores" where each core is one thread); where the device doesn't say how many
@@ -983,15 +1107,16 @@ function cpuShape(sys) {
   return p !== t ? `${p} cores · ${t} threads` : `${t} core${t === 1 ? '' : 's'}`;
 }
 
-/** A card with one chart and buttons to switch what it shows. */
-function chartCard(kinds, kind, c = null, range = 'live', note = '') {
-  return `<div class="card chart-card">
+/** A card with one chart and buttons to switch what it shows. `more`: { open, html }, for one that can be expanded. */
+function chartCard(kinds, kind, c = null, range = 'live', note = '', more = null) {
+  return `<div class="card chart-card ${more?.open ? 'open' : ''}">
     <div class="chart-head">
       <span class="row" style="gap:4px" role="tablist" aria-label="Chart">${kinds.map((k) => `<button class="ghost small" role="tab" aria-selected="${k.id === kind.id}" data-chart="${k.id}" ${k.id === kind.id ? 'style="color:var(--text);background:var(--hover)"' : ''}>${k.label}</button>`).join('')}</span>
       <span class="big">${kind.now}</span></div>
-    ${c ? `<div class="chart-ranges">${rangeButtons(c, range)}${note ? `<span class="muted small">${note}</span>` : ''}</div>` : ''}
-    <canvas class="chart" data-chart-canvas></canvas>
+    ${c ? `<div class="chart-ranges">${rangeButtons(c, range)}${note ? `<span class="muted small">${note}</span>` : ''}${more ? `<span class="spacer"></span><button class="ghost small chart-more" data-chart-more aria-expanded="${more.open}">${more.open ? 'Less' : 'Details'}<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` : ''}</div>` : ''}
+    <canvas class="chart" data-chart-canvas role="img" aria-label="${esc(kind.label)}: ${esc(kind.now)} now"></canvas>
     <div class="chart-foot"><span>${rangeFoot(range)}</span><span>now</span></div>
+    ${more?.html || ''}
   </div>`;
 }
 
@@ -1039,7 +1164,7 @@ function renderInstOverview(fp) {
   const dev = (v) => (v == null ? null : v / threads);
   const kinds = [
     game || h.fps.some((v) => v != null) ? { id: 'fps', label: 'Server FPS', data: h.fps, now: game?.fps != null ? game.fps.toFixed(0) : '–', fmt: (v) => v.toFixed(0) } : null,
-    { id: 'cpu', label: 'CPU', data: h.cpu.map(dev), now: proc ? fmtPct(dev(proc.cpu_percent)) : '–', fmt: (v) => `${v.toFixed(0)}%` },
+    { id: 'cpu', label: 'CPU', data: h.cpu.map(dev), now: proc ? fmtPct(dev(proc.cpu_percent)) : '–', fmt: (v, exact) => (exact ? fmtPct(v) : `${v.toFixed(0)}%`) },
     { id: 'mem', label: 'Memory', data: h.mem, now: proc ? fmtBytes(proc.rss) : '–', fmt: (v) => fmtBytes(v) },
   ].filter(Boolean);
   const kind = kinds.find((k) => k.id === c.ichartKind) || kinds[0];
@@ -1081,7 +1206,7 @@ function renderInstOverview(fp) {
   $$('[data-op]', ov).forEach((b) => (b.onclick = () => serverAction(fp, id, b.dataset.op, b)));
   $$('[data-opt]', ov).forEach((el) => (el.onchange = () => setOpt(fp, id, el.dataset.opt, el.checked)));
   $('[data-act=to-settings]', ov).onclick = () => showTab(fp, 'isettings');
-  drawChart($('[data-chart-canvas]', ov), kind.data || [], kind.id === 'cpu' ? 100 : null, kind.fmt, hd ? (kind.data || []).length : null);
+  drawChart($('[data-chart-canvas]', ov), kind.data || [], kind.id === 'cpu' ? 100 : null, kind.fmt, chartOpts(kind.data || [], hd, c.stats?.time_unix));
 }
 
 async function setOpt(fp, id, key, val) {
@@ -1113,7 +1238,7 @@ function renderSettings(fp) {
       <h3>This device</h3>
       <dl class="kv">
         <dt>Name</dt><dd>${esc(i.name)} <span class="muted">(${esc(i.words)}, host ${esc(i.hostname)})</span></dd>
-        <dt>Description</dt><dd><div class="row" style="flex-wrap:nowrap;gap:8px"><input type="text" class="desc-input" maxlength="200" placeholder="Optional, e.g. living-room Pi, main server" value="${esc(known.description || '')}"></div><div class="muted small" style="margin-top:4px">Only kept in this manager, on this PC.</div></dd>
+        <dt>Description</dt><dd><div class="row" style="flex-wrap:nowrap;gap:8px"><input type="text" class="desc-input" maxlength="200" placeholder="Optional, e.g. living-room Pi, main server" value="${esc(known.description || '')}"></div><div class="muted small" style="margin-top:4px">Kept on this PC only.</div></dd>
         <dt>Access</dt><dd>${full ? 'Full system: files anywhere, system terminal, power' : 'Server only: the server and its folder'} <span class="muted">· change on the device: sudo satellite-agent reset-setup</span></dd>
         <dt>System</dt><dd>${esc(i.os)} · ${esc(i.arch)}</dd>
         <dt>Agent</dt><dd>${esc(i.version)}</dd>
@@ -1124,7 +1249,7 @@ function renderSettings(fp) {
     <div class="card history-card"><h3>History on this device</h3><p class="muted small" style="margin:0">Loading…</p></div>
     ${agentCardsHtml(c)}
     ${full ? `<div class="card"><h3>Power</h3><div class="row"><button class="btn" data-act="reboot">Restart device</button><button class="btn danger" data-act="shutdown">Shut down</button><span class="muted small">Running instances are saved and stopped first.</span></div></div>` : ''}
-    <div class="card"><h3>Remove</h3><div class="row"><button class="btn danger" data-act="forget">Forget this device</button><span class="muted small">This manager unpairs; the device keeps running. Adding it again needs a new pairing code.</span></div></div>
+    <div class="card"><h3>Remove</h3><div class="row"><button class="btn danger" data-act="forget">Forget this device</button><span class="muted small">Adding it again needs a new pairing code.</span></div></div>
   </div>`;
   // the description and history wait for the save bar
   const histCard = $('.history-card', el);
@@ -1638,6 +1763,7 @@ function onDeviceEvent({ fp, ev }) {
       push(h.cpu, live?.process?.cpu_percent ?? null);
       push(h.mem, live?.process?.rss ?? null);
     }
+    paintSideStats(fp);
     if (shown && c.tab === 'overview') renderOverview(fp);
     if (shown && c.tab === 'ioverview') renderInstOverview(fp);
   } else if (ev.kind === 'server') {
@@ -1702,40 +1828,40 @@ function settingsPage() {
   const row = (title, help, control) => `<div class="set-row"><div><div>${title}</div>${help ? `<div class="muted small">${help}</div>` : ''}</div><div class="set-ctl">${control}</div></div>`;
   el.innerHTML = `<div class="center settings-page">
     <h1 class="greeting" style="font-size:32px">Settings</h1>
-    <p class="lede">For this app on this PC. Each device has its own settings in its Settings tab.</p>
+    <p class="lede">For this app, on this PC.</p>
     <div class="card"><h3>Appearance</h3>
-      ${row('Theme', 'Follow Windows switches with your light or dark mode.', sel('theme', [['system', 'Follow Windows'], ['light', 'Light'], ['dark', 'Dark']]))}
-      ${row('Interface size', 'Everything in the window: text, buttons, terminals. 100% is the standard size.', `<div class="scale-ctl"><input type="range" min="50" max="150" step="5" data-scale value="${st.uiScale}" aria-label="Interface size"><span class="mono small scale-val">${st.uiScale}%</span><button class="ghost small" data-scale-reset ${st.uiScale === 100 ? 'hidden' : ''}>Reset</button></div>`)}
-      ${row('Sidebar width', 'Or drag the sidebar’s edge; double-click the edge to reset.', `<button class="btn small" data-side-reset>Reset to ${DEFAULT_SETTINGS.sidebarWidth} px</button>`)}
+      ${row('Theme', '', sel('theme', [['system', 'Follow Windows'], ['light', 'Light'], ['dark', 'Dark']]))}
+      ${row('Interface size', '', `<div class="scale-ctl"><input type="range" min="50" max="150" step="5" data-scale value="${st.uiScale}" aria-label="Interface size"><span class="mono small scale-val">${st.uiScale}%</span><button class="ghost small" data-scale-reset ${st.uiScale === 100 ? 'hidden' : ''}>Reset</button></div>`)}
+      ${row('Sidebar width', 'Or drag the sidebar’s edge.', `<button class="btn small" data-side-reset>Reset to ${DEFAULT_SETTINGS.sidebarWidth} px</button>`)}
     </div>
     <div class="card"><h3>Start-up and dashboard</h3>
-      ${row('When Apogee opens', 'The last device still needs its password to connect.', sel('startPage', [['dashboard', 'Show the dashboard'], ['last', 'Open the last device I used']]))}
-      ${row('Show devices found on the network', 'Lists devices on the dashboard that run the agent but aren’t added yet.', sw('showNearby'))}
+      ${row('When Apogee opens', '', sel('startPage', [['dashboard', 'Show the dashboard'], ['last', 'Open the last device I used']]))}
+      ${row('Show devices found on the network', '', sw('showNearby'))}
     </div>
     <div class="card"><h3>Terminals</h3>
-      ${row('Text size', 'The server console and system terminals.', sel('termFontSize', [11, 12, 13, 14, 15, 16, 18, 20].map((n) => [n, `${n} px`])))}
-      ${row('Scrollback', 'Lines each terminal keeps to scroll back through.', sel('termScrollback', [[1000, '1,000 lines'], [5000, '5,000 lines'], [10000, '10,000 lines'], [50000, '50,000 lines']]))}
+      ${row('Text size', '', sel('termFontSize', [11, 12, 13, 14, 15, 16, 18, 20].map((n) => [n, `${n} px`])))}
+      ${row('Scrollback', '', sel('termScrollback', [[1000, '1,000 lines'], [5000, '5,000 lines'], [10000, '10,000 lines'], [50000, '50,000 lines']]))}
       ${row('Blinking cursor', 'In system terminals.', sw('termCursorBlink'))}
     </div>
     <div class="card"><h3>Editor</h3>
-      ${row('Text size', 'Files opened from the Files tab.', sel('editorFontSize', [11, 12, 13, 14, 15, 16, 18, 20].map((n) => [n, `${n} px`])))}
+      ${row('Text size', '', sel('editorFontSize', [11, 12, 13, 14, 15, 16, 18, 20].map((n) => [n, `${n} px`])))}
       ${row('Wrap long lines', '', sw('editorWordWrap'))}
-      ${row('Minimap', 'The small outline of the file at the right.', sw('editorMinimap'))}
+      ${row('Minimap', '', sw('editorMinimap'))}
     </div>
     <div class="card"><h3>Overview</h3>
-      ${row('Chart history', 'How far back the small charts go.', sel('historyMinutes', [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]))}
+      ${row('Live charts show', '', sel('historyMinutes', [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]))}
       ${row('Temperature', '', sel('tempUnit', [['c', 'Celsius (°C)'], ['f', 'Fahrenheit (°F)']]))}
     </div>
     <div class="card"><h3>Safety and alerts</h3>
-      ${row('Ask before stopping, restarting or killing a server', 'A confirmation, so a stray click doesn’t throw players out.', sw('confirmServerActions'))}
-      ${row('Show alerts in the window', 'A message at the bottom of the window when a device raises an alert (a crash, a server that didn’t come back, a failed task…).', sw('crashAlerts'))}
-      ${row('Windows notifications for alerts', 'While Apogee is in the background, and for alerts that came while it was closed.', sw('notifyAlerts'))}
+      ${row('Ask before stopping, restarting or killing a server', '', sw('confirmServerActions'))}
+      ${row('Show alerts in the window', '', sw('crashAlerts'))}
+      ${row('Windows notifications for alerts', 'While Apogee is in the background.', sw('notifyAlerts'))}
     </div>
     <div class="card"><h3>Updates</h3>
       ${row('Apogee', `Version ${esc(S.version || '')} on this PC.`, '<button class="btn" data-app-check>Check for updates</button>')}
       <div class="app-upd"></div>
-      ${row('Earlier versions', `If a new version gives you trouble. ${esc(S.oldest || '')} is the oldest you can go back to.`, '<button class="btn" data-app-older>Go back…</button>')}
-      ${row('Releases from', 'The GitHub repository (owner/name) Apogee and the devices’ agents update from. Empty: the one they were built from.', `<input type="text" class="mono" data-repo spellcheck="false" placeholder="${esc(S.managerRepo || 'owner/name')}" value="${esc(st.updateRepo || '')}" style="width:240px">`)}
+      ${row('Earlier versions', `Back to ${esc(S.oldest || '')} at the earliest.`, '<button class="btn" data-app-older>Go back…</button>')}
+      ${row('Releases from', 'A GitHub repository (owner/name). Empty: the usual one.', `<input type="text" class="mono" data-repo spellcheck="false" placeholder="${esc(S.managerRepo || 'owner/name')}" value="${esc(st.updateRepo || '')}" style="width:240px">`)}
     </div>
     <div class="card"><h3>About</h3>
       <dl class="kv about"></dl>

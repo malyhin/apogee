@@ -172,7 +172,7 @@ pub fn check(l: &Limits) -> anyhow::Result<()> {
     if l.memory_mb > 0 && l.memory_mb < 256 {
         anyhow::bail!("a memory limit under 256 MB leaves a game server no room to start");
     }
-    let total_mb = crate::stats::mem_total_kb() / 1024;
+    let total_mb = crate::stats::mem_total() >> 20;
     if l.memory_mb > 0 && total_mb > 0 && l.memory_mb > total_mb {
         anyhow::bail!("the memory limit ({} MB) is more than the device has ({total_mb} MB)", l.memory_mb);
     }
@@ -183,9 +183,36 @@ pub fn check(l: &Limits) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Puts right a memory limit above what the device has. Up to 1.2.0 the manager was told 1024 times the device's
+/// memory, so the limits set there came out as much too large ("16005 GB" for 16005 MB). One that still doesn't fit
+/// (from a device with more memory) limited nothing, and goes. True when it changed.
+pub fn repair(l: &mut Limits, total_mb: u64) -> bool {
+    if total_mb == 0 || l.memory_mb <= total_mb {
+        return false;
+    }
+    let meant = l.memory_mb / 1024;
+    l.memory_mb = if (256..=total_mb).contains(&meant) { meant } else { 0 };
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repairs_limits_from_the_wrong_total() {
+        let fixed = |mb: u64| {
+            let mut l = Limits { memory_mb: mb, cpu_percent: 150 };
+            let changed = repair(&mut l, 32009);
+            assert_eq!(l.cpu_percent, 150);
+            (l.memory_mb, changed)
+        };
+        assert_eq!(fixed(16005 * 1024), (16005, true));
+        assert_eq!(fixed(16384), (16384, false));
+        assert_eq!(fixed(0), (0, false));
+        assert_eq!(fixed(65536), (0, true), "from a larger device: 64 MB isn't what was meant");
+        assert_eq!(fixed(40000 * 1024), (0, true));
+    }
 
     /// A fake cgroup v2 tree: the agent's service group with both controllers.
     fn fake(controllers: &str) -> (PathBuf, String) {

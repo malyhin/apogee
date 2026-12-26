@@ -35,6 +35,23 @@ pub(crate) fn lexical_clean(p: &Path) -> PathBuf {
     out
 }
 
+/// A folder's item as the manager shows it (None: it went away meanwhile).
+pub(crate) fn describe(e: &std::fs::DirEntry) -> Option<DirEntry> {
+    use std::os::unix::fs::PermissionsExt;
+    let md = e.metadata().ok()?;
+    let is_link = md.file_type().is_symlink();
+    // a link: describe what it points to (a broken link shows as the link itself)
+    let md = if is_link { std::fs::metadata(e.path()).unwrap_or(md) } else { md };
+    Some(DirEntry {
+        name: e.file_name().to_string_lossy().into(),
+        is_dir: md.is_dir(),
+        size: md.len(),
+        modified_unix: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
+        mode: md.permissions().mode() & 0o7777,
+        is_link,
+    })
+}
+
 impl Files {
     /// Turns a path from the manager into a real path, refusing anything outside what this mode allows.
     /// `must_exist`: false for a file about to be created (its folder must exist).
@@ -120,24 +137,8 @@ impl Files {
     pub fn list(&self, path: &str) -> anyhow::Result<serde_json::Value> {
         let dir = self.resolve(path, true)?;
         let mut v: Vec<DirEntry> = vec![];
-        for e in std::fs::read_dir(&dir)? {
-            let Ok(e) = e else { continue };
-            let md = match e.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            use std::os::unix::fs::PermissionsExt;
-            let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
-            // a link: describe what it points to (a broken link shows as the link itself)
-            let md = if is_link { std::fs::metadata(e.path()).unwrap_or(md) } else { md };
-            v.push(DirEntry {
-                name: e.file_name().to_string_lossy().into(),
-                is_dir: md.is_dir(),
-                size: md.len(),
-                modified_unix: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
-                mode: md.permissions().mode() & 0o7777,
-                is_link,
-            });
+        for e in std::fs::read_dir(&dir)?.flatten() {
+            v.extend(describe(&e));
         }
         v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         // where things deleted from this folder go, so the manager can open that trash

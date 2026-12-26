@@ -10,7 +10,7 @@ are sent as `{"op": "...", ...}` requests over the existing connection (the CLI 
 
 **Feature check.** `info.features` lists what the device can do: `limits`, `history`, `identity`,
 `agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`,
-`install_branch`, `update_on_start`, `mods`, `allow_full`, `sandbox`. A
+`install_branch`, `update_on_start`, `mods`, `allow_full`, `sandbox`, `clear_alerts`, `file_search`. A
 manager offers only what's listed, so a newer manager works with an older agent (and says "update the agent").
 
 ## Agent updates
@@ -105,12 +105,19 @@ A schedule:
 | `get_alert_settings` | The settings, with webhook addresses shortened (`https://discord.com/…`) and `discord_set`/`webhook_set`. |
 | `set_alert_settings {settings}` | `{discord_url, webhook_url, crash, not_back, task_failed, disk_percent, temp_c, update_available}`. Send a URL back as shown (ending "/…") to keep the one that's set; "" removes it. |
 | `list_alerts {after?}` | `{alerts: [{id, time_unix, type, instance, message}]}`, the last 300 kept. The manager remembers the last id it showed and asks for newer ones on connecting (Windows notifications for those). |
+| `clear_alerts {ids}` | Forgets these alerts, on the device and so for every manager: `{cleared}`. Ids are never used again. |
 | `test_alert` | Sends a test to the webhooks now: `{discord, webhook, error}`. |
 
 `type`: crash, not_back, task_failed, disk, temperature, update_available, agent_updated, agent_rolled_back, test.
 Event `alert` brings each new one live. The same alert for the same instance goes out at most every 10
 minutes; disk and temperature alerts fire once until the figure is back under the limit. Discord gets
 `{content}`; any other webhook gets `{device, instance, kind, message, time, id}`.
+
+## Searching files
+
+`search_files {path, query}` *job* → `{path, entries, truncated}`: what's under `path` and has `query` in its name (any
+case; with `*`, the whole name has to fit: `*.json`), the nearest first, 500 at most. An entry is as in `list_dir`, with
+its path from `path` as its `name`. Links aren't followed, and the trash is left out. `stop_job` stops it.
 
 ## Reachability
 

@@ -21,7 +21,7 @@ network, pairs with them, and gives you everything in one window.
   network. A server can also have a network address of its own, or live in a DMZ.
 - **Limits:** a memory and CPU limit per instance, so one server can't starve the others.
 - **Server consoles** and **system terminals**, in tabs; console logs kept on the device, searchable.
-- **Files:** browse, drop files in from Windows, download as a zip, move, rename, unpack, a trash with undo, and a
+- **Files:** browse and search, drop files in from Windows, download as a zip, move, rename, unpack, a trash with undo, and a
   built-in editor (the one VS Code uses).
 - **Setup in the app:** pick a game server (Rust via Steam on x86-64, or the Ferrite package on ARM) and how much
   Apogee may do on the device.

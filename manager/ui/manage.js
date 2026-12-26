@@ -206,8 +206,45 @@ async function loadAlerts(fp) {
   renderAlerts(fp);
 }
 
-const alertListHtml = (c) => (c.alerts.length ? `<div class="alert-list">${c.alerts.slice(0, 100).map((a) => `<div class="alert-item"><span class="pill ${ALERT_BAD.has(a.type) ? 'bad' : ''}">${esc(ALERT_LABEL[a.type] || a.type)}</span><div class="meta"><div>${esc(a.message)}</div><div class="muted small">${a.instance ? `${esc(instName(c, a.instance))} · ` : ''}<span title="${esc(fmtStamp(a.time_unix))}">${ago(a.time_unix)} ago</span></div></div></div>`).join('')}</div>`
-  : '<p class="muted small" style="margin:0">None yet. Crashes, servers that don’t come back, failed tasks, a full disk or a hot device show up here, and wherever you send them.</p>');
+/** The alerts kept on the device; with an agent that can clear them, to pick and clear. */
+function alertListHtml(c) {
+  if (!c.alerts.length) return '<p class="muted small" style="margin:0">None.</p>';
+  const can = has(c, 'clear_alerts');
+  const sel = (c.alertSel = new Set([...(c.alertSel || [])].filter((id) => c.alerts.some((a) => a.id === id))));
+  return `${can ? `<div class="alert-bar"><label><input type="checkbox" data-al="all" ${sel.size === c.alerts.length ? 'checked' : ''}> <span class="muted small">${sel.size ? `${sel.size} selected` : 'Select all'}</span></label><span class="spacer"></span>${sel.size ? '<button class="btn small" data-al="clear-sel">Clear selected</button>' : ''}<button class="ghost small" data-al="clear-all">Clear all</button></div>` : ''}
+    <div class="alert-list">${c.alerts.map((a) => `<div class="alert-item ${sel.has(a.id) ? 'sel' : ''}">${can ? `<input type="checkbox" data-al="one" data-id="${a.id}" ${sel.has(a.id) ? 'checked' : ''} aria-label="Select">` : ''}<span class="pill ${ALERT_BAD.has(a.type) ? 'bad' : ''}">${esc(ALERT_LABEL[a.type] || a.type)}</span><div class="meta"><div>${esc(a.message)}</div><div class="muted small">${a.instance ? `${esc(instName(c, a.instance))} · ` : ''}<span title="${esc(fmtStamp(a.time_unix))}">${ago(a.time_unix)} ago</span></div></div>${can ? `<button class="ghost small alert-x" data-al="clear" data-id="${a.id}" title="Clear" aria-label="Clear this alert">×</button>` : ''}</div>`).join('')}</div>`;
+}
+
+/** Draws the list into its box, where it was scrolled to, and wires it. */
+function paintAlertList(fp) {
+  const c = S.conn[fp];
+  const box = c?.root && $('.v-alerts .alert-box', c.root);
+  if (!box) return;
+  const at = $('.alert-list', box)?.scrollTop || 0;
+  box.innerHTML = alertListHtml(c);
+  const list = $('.alert-list', box);
+  if (list) list.scrollTop = at;
+  const all = $('[data-al=all]', box);
+  if (all) all.indeterminate = c.alertSel.size > 0 && c.alertSel.size < c.alerts.length;
+  const on = {
+    all: () => { c.alertSel = new Set(all.checked ? c.alerts.map((a) => a.id) : []); paintAlertList(fp); },
+    one: (b) => { const id = Number(b.dataset.id); if (b.checked) c.alertSel.add(id); else c.alertSel.delete(id); paintAlertList(fp); $(`[data-al=one][data-id="${id}"]`, box)?.focus(); },
+    clear: (b) => clearAlerts(fp, [Number(b.dataset.id)]),
+    'clear-sel': () => clearAlerts(fp, [...c.alertSel]),
+    // by id, like the others: one that comes in meanwhile stays
+    'clear-all': () => { const ids = c.alerts.map((a) => a.id); confirmBox('Clear all alerts?', `${ids.length === 1 ? 'The alert is' : `All ${ids.length} are`} deleted from ${c.info.name}.`, 'Clear all', () => clearAlerts(fp, ids)); },
+  };
+  $$('[data-al]', box).forEach((b) => { b[b.type === 'checkbox' ? 'onchange' : 'onclick'] = () => on[b.dataset.al](b); });
+}
+
+async function clearAlerts(fp, ids) {
+  const c = S.conn[fp];
+  try { await req(fp, { op: 'clear_alerts', ids }); } catch (_) { return; }
+  const gone = new Set(ids);
+  c.alerts = c.alerts.filter((a) => !gone.has(a.id));
+  renderScope(fp);
+  paintAlertList(fp);
+}
 
 /** The Alerts tab. `listOnly`: just the list (a new alert; the settings beside it may have unsaved changes). */
 function renderAlerts(fp, listOnly = false) {
@@ -215,28 +252,29 @@ function renderAlerts(fp, listOnly = false) {
   const el = c?.root && $('.v-alerts', c.root);
   if (!el) return;
   const box = $('.alert-box', el);
-  if (listOnly && box && c.alerts) { box.innerHTML = alertListHtml(c); return; }
+  if (listOnly && box && c.alerts) { paintAlertList(fp); return; }
   const s = c.alertSet;
   if (!s || !c.alerts) { el.innerHTML = '<p class="muted">Loading…</p>'; return; }
   const sw = (k, label, sub) => `<div class="set-row"><div><div>${label}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div><label class="switch"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}></label></div>`;
-  const num = (k, label, sub, unit, max) => `<div class="set-row"><div><div>${label}</div><div class="muted small">${sub}</div></div><div class="row" style="gap:6px;flex-wrap:nowrap"><input type="number" class="num" data-n="${k}" min="0" max="${max}" value="${s[k]}"><span class="muted small">${unit}</span></div></div>`;
+  const num = (k, label, sub, unit, max) => `<div class="set-row"><div><div>${label}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div><div class="row" style="gap:6px;flex-wrap:nowrap"><input type="number" class="num" data-n="${k}" min="0" max="${max}" value="${s[k]}"><span class="muted small">${unit}</span></div></div>`;
   el.innerHTML = `<div class="grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start">
-    <div class="card"><h3>Recent alerts</h3><div class="alert-box">${alertListHtml(c)}</div></div>
+    <div class="card"><h3>Recent alerts</h3><div class="alert-box"></div></div>
     <div class="card"><h3>Send them to</h3>
       <label class="field" style="margin-top:0">Discord webhook</label><input type="text" class="a-discord mono" spellcheck="false" placeholder="https://discord.com/api/webhooks/…" value="${esc(s.discord_url)}">
-      <div class="muted small" style="margin-top:4px">In Discord: the channel’s settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.</div>
+      <div class="muted small" style="margin-top:4px">Channel settings → Integrations → Webhooks → Copy Webhook URL.</div>
       <label class="field">Any other webhook (JSON)</label><input type="text" class="a-hook mono" spellcheck="false" placeholder="https://…" value="${esc(s.webhook_url)}">
-      <div class="muted small" style="margin-top:4px">Gets a POST: device, instance, kind, message, time. Addresses stay on the device; it shows them shortened.</div>
+      <div class="muted small" style="margin-top:4px">Gets a JSON POST for each alert.</div>
       <h3 style="margin-top:20px">Raise one for</h3>
-      ${sw('crash', 'A crash', 'A server that stops on its own.')}
+      ${sw('crash', 'A crash', '')}
       ${sw('not_back', 'A server that doesn’t come back', 'Not ready 15 minutes after a restart, update or wipe.')}
       ${sw('task_failed', 'A scheduled task that fails', '')}
       ${sw('update_available', 'A game update', 'When a schedule checks for one and finds it.')}
-      ${num('disk_percent', 'A full disk', 'This full or more. 0: off.', '%', 100)}
-      ${num('temp_c', 'A hot device', 'This hot or more. 0: off.', '°C', 120)}
-      <div class="row" style="margin-top:16px"><button class="btn" data-act="test">Send a test</button><span class="muted small">To the saved addresses.</span></div>
+      ${num('disk_percent', 'A full disk', '0: off.', '%', 100)}
+      ${num('temp_c', 'A hot device', '0: off.', '°C', 120)}
+      <div class="row" style="margin-top:16px"><button class="btn" data-act="test">Send a test</button></div>
     </div>
   </div>`;
+  paintAlertList(fp);
   const now = () => JSON.stringify([$('.a-discord', el).value.trim(), $('.a-hook', el).value.trim(), ...$$('[data-k]', el).map((i) => i.checked), ...$$('[data-n]', el).map((i) => i.value)]);
   const saved = now();
   const dirty = () => document.body.contains(el) && now() !== saved;
@@ -283,16 +321,16 @@ function renderMaint(fp) {
     ${native ? `
       ${u ? `<dl class="kv"><dt>Installed</dt><dd>build <span class="mono">${esc(u.installed_build || '?')}</span> · ${esc(u.installed_branch)}</dd><dt>Newest</dt><dd>${u.latest_build ? `build <span class="mono">${esc(u.latest_build)}</span> on ${esc(u.branch)}` : `no build on ${esc(u.branch)}`}</dd></dl>
         <p class="small" style="margin:10px 0 0">${u.update_available ? `<b>${u.installed_branch !== u.branch ? `Switches to ${esc(u.branch)}` : 'An update is available'}.</b>` : '<span class="muted">Up to date.</span>'}</p>`
-        : `<p class="muted small" style="margin:0">On the <b>${esc(cur)}</b> branch. ${m.updateErr ? `<span class="danger-text">${esc(m.updateErr)}</span>` : 'Checking asks Steam (a few seconds).'}</p>`}
+        : `<p class="muted small" style="margin:0">On the <b>${esc(cur)}</b> branch. ${m.updateErr ? `<span class="danger-text">${esc(m.updateErr)}</span>` : ''}</p>`}
       <label class="field">Branch</label>
       <div class="row" style="flex-wrap:nowrap"><select class="m-branch">${(brOpts.length ? brOpts : [{ name: cur }]).map((br) => `<option value="${esc(br.name)}" ${br.name === cur ? 'selected' : ''}>${esc(br.name)}${br.description ? ` · ${esc(br.description)}` : ''}${br.updated_unix ? ` · ${new Date(br.updated_unix * 1000).toLocaleDateString()}` : ''}</option>`).join('')}</select></div>
       <label class="switch" style="margin-top:12px"><input type="checkbox" class="m-bk" ${m.backupFirst !== false ? 'checked' : ''}> Back up the saves first</label>
       <div class="row" style="margin-top:12px"><button class="btn primary go" data-act="update" ${b ? 'disabled' : ''}>Update now</button><button class="btn" data-act="check" ${m.checking || b ? 'disabled' : ''}>${m.checking ? 'Checking…' : 'Check for updates'}</button></div>
-      <p class="muted small" style="margin:8px 0 0">${instUp(c, id) ? 'It saves and stops, updates, then starts again.' : 'It updates; start it when you want.'}</p>`
+      ${instUp(c, id) ? '<p class="muted small" style="margin:8px 0 0">Updating restarts it.</p>' : ''}`
       : '<p class="muted small" style="margin:0">Rust (Ferrite) updates come as a new package from build.sh on your PC: install it as a new instance, then copy the saves across (Backups → restore, or Files).</p>'}
   </div>` : '';
   const wipeCard = has(c, 'wipe') ? `<div class="card"><h3>Wipe</h3>
-    <p class="muted small" style="margin:0 0 12px">A fresh start on the same map or another one, optionally with blueprints reset. Players keep their accounts and Rust+ pairings; the server keeps its settings.</p>
+    <p class="muted small" style="margin:0 0 12px">A fresh map, and fresh blueprints if you want.</p>
     <div class="row"><button class="btn danger" data-act="wipe" ${b ? 'disabled' : ''}>Wipe…</button>${has(c, 'schedules') ? '<button class="ghost small" data-act="wipe-plan">Plan wipes…</button>' : ''}</div>
     ${m.wiped ? `<p class="muted small" style="margin:10px 0 0">Wiped ${ago(m.wiped.at)} ago: ${m.wiped.removed} files${m.wiped.size ? `, size ${esc(m.wiped.size)}` : ''}${m.wiped.seed ? `, seed ${esc(m.wiped.seed)}` : ''}.</p>` : ''}
   </div>` : '';
@@ -301,7 +339,7 @@ function renderMaint(fp) {
       <dl class="kv"><dt>Public address</dt><dd class="mono">${esc(r.public_ip || '?')}:${r.game_port ?? '?'}</dd>${(r.lan || []).length ? `<dt>On your network</dt><dd class="mono">${esc(r.lan.join(', '))}</dd>` : ''}<dt>Steam’s list</dt><dd>${r.listed ? 'listed' : 'not listed'}</dd></dl>
       ${r.hint ? `<p class="small" style="margin:10px 0 0">${esc(r.hint)}</p>` : ''}
       <p class="muted small" style="margin:8px 0 0">Checked ${ago(m.reachAt)} ago.</p>`
-      : `<p class="muted small" style="margin:0 0 12px">${m.reachErr ? `<span class="danger-text">${esc(m.reachErr)}</span>` : 'Asks the server for its details through this network’s public address, the way players reach it: it only answers there when its ports are forwarded. Also checks Steam’s server list.'}</p>`}
+      : `<p class="muted small" style="margin:0 0 12px">${m.reachErr ? `<span class="danger-text">${esc(m.reachErr)}</span>` : 'Tries its public address, and Steam’s server list.'}</p>`}
     <div class="row" style="margin-top:12px"><button class="btn" data-act="reach" ${m.reaching ? 'disabled' : ''}>${m.reaching ? 'Checking…' : r ? 'Check again' : 'Check'}</button></div>
   </div>` : '';
   el.innerHTML = `${b ? `<div class="card" style="margin-top:16px">${busyHtml(b, id)}</div>` : ''}<div class="grid maint-grid">${gameCard}${wipeCard}${reachCard}</div>`;
@@ -467,14 +505,14 @@ function renderBackups(fp) {
   const total = (d?.backups || []).reduce((n, k) => n + k.size, 0);
   el.innerHTML = `<div class="card">
       <div class="row"><div style="flex:1;min-width:0"><h3 style="margin:0">Backups of “${esc(x.name)}”</h3>
-        <div class="muted small" style="margin-top:4px">${d ? `${d.backups.length ? `${d.backups.length} · ${fmtBytes(total)} · ` : ''}in <span class="mono">${esc(d.folder)}</span> · ${d.keep ? `the newest ${d.keep} automatic ones are kept` : 'automatic ones are all kept'}. Manual ones stay until you delete them.` : 'Loading…'}</div></div>
+        <div class="muted small" style="margin-top:4px">${d ? `${d.backups.length ? `${d.backups.length} · ${fmtBytes(total)} · ` : ''}in <span class="mono">${esc(d.folder)}</span> · ${d.keep ? `the newest ${d.keep} automatic ones are kept` : 'automatic ones are all kept'}` : 'Loading…'}</div></div>
         <button class="ghost small" data-act="keep">Change…</button><button class="btn primary" data-act="new" ${b ? 'disabled' : ''}>Back up now…</button></div>
       ${busyHtml(b, id)}
     </div>
     ${d ? (d.backups.length ? `<div class="card" style="margin-top:16px;padding:8px 8px"><table class="tbl"><thead><tr><th>When</th><th>Kind</th><th>Holds</th><th class="num-c">Size</th><th></th></tr></thead><tbody>
       ${d.backups.map((k) => `<tr data-name="${esc(k.name)}"><td><div>${esc(fmtStamp(k.created_unix))}</div>${k.label ? `<div class="muted small">${esc(k.label)}</div>` : ''}</td><td><span class="pill">${esc(BACKUP_KIND[k.kind] || k.kind)}</span></td><td class="muted small">${k.scope === 'full' ? 'Everything' : 'Saves and settings'}${k.build ? ` · build ${esc(k.build)}` : ''}</td><td class="num-c mono small">${fmtBytes(k.size)}</td>
         <td class="acts"><button class="ghost small" data-b="download">Download</button><button class="ghost small" data-b="restore" ${b ? 'disabled' : ''}>Restore…</button><button class="ghost small danger-text" data-b="delete">Delete</button></td></tr>`).join('')}
-    </tbody></table></div>` : `<div class="note" style="margin-top:16px">No backups yet. ${isRust(x) ? 'A backup of the saves holds the world, the players’ data, plugins and settings; a running server saves first and keeps running.' : ''}</div>`) : ''}`;
+    </tbody></table></div>` : `<div class="note" style="margin-top:16px">No backups yet.</div>`) : ''}`;
   const on = (a, f) => { const btn = $(`[data-act=${a}]`, el); if (btn) btn.onclick = f; };
   on('new', () => backupDialog(fp, id));
   on('keep', () => keepDialog(fp, id));
@@ -517,7 +555,7 @@ function backupDialog(fp, id) {
 function keepDialog(fp, id) {
   const c = S.conn[fp];
   const x = instOf(c, id);
-  const m = modal(`<h2>Keeping backups</h2><p class="muted" style="margin-top:0">Automatic backups (scheduled, and before updates, wipes and restores) beyond this many are deleted, oldest first. Manual ones are never deleted automatically.</p>
+  const m = modal(`<h2>Keeping backups</h2><p class="muted" style="margin-top:0">Older automatic backups are deleted. Manual ones stay.</p>
     <label class="field">Keep the newest</label><div class="row" style="flex-wrap:nowrap;gap:8px"><input type="number" class="k-n num" min="0" max="999" value="${x.keep_backups ?? 10}"><span class="muted small">automatic backups (0: all)</span></div>
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-y>Save</button></div>`);
   $('[data-x]', m.el).onclick = m.close;
@@ -601,7 +639,7 @@ function renderSchedules(fp) {
   const el = c?.root && $('.v-schedules', c.root);
   if (!el || !x) return;
   const list = (c.schedules || []).filter((s) => s.instance === id).sort((a, b) => (a.next_unix || 9e12) - (b.next_unix || 9e12));
-  el.innerHTML = `<div class="card"><div class="row"><div style="flex:1;min-width:0"><h3 style="margin:0">Schedules of “${esc(x.name)}”</h3><div class="muted small" style="margin-top:4px">The device runs these on its own clock, whether this manager is open or not. Players are warned in game before restarts, stops, updates and wipes.</div></div><button class="btn primary" data-act="new">New schedule…</button></div></div>
+  el.innerHTML = `<div class="card"><div class="row"><div style="flex:1;min-width:0"><h3 style="margin:0">Schedules of “${esc(x.name)}”</h3><div class="muted small" style="margin-top:4px">They run on the device’s clock, with Apogee open or closed.</div></div><button class="btn primary" data-act="new">New schedule…</button></div></div>
     ${!c.schedules ? '<p class="muted">Loading…</p>' : list.length ? `<div class="list" style="margin-top:16px">${list.map((s) => `<div class="sched ${s.enabled ? '' : 'off'}" data-id="${esc(s.id)}">
         <label class="switch" title="${s.enabled ? 'On' : 'Off'}"><input type="checkbox" data-s="toggle" ${s.enabled ? 'checked' : ''}></label>
         <div class="meta"><div><b>${esc(actionText(s.action))}</b></div><div class="muted small">${esc(whenText(s.when))}${WARNED.has(s.action.kind) && s.warn_minutes?.length ? ` · warns ${s.warn_minutes.join(', ')} min before` : ''}</div>
@@ -892,7 +930,7 @@ function agentCardsHtml(c) {
       <div class="row"><span>Version <b>${esc(i.version)}</b></span><span class="spacer"></span><button class="btn" data-act="au-check">Check for updates</button></div>
       ${last}<div class="au-result"></div>
     </div>
-    <div class="card"><h3>Diagnostics</h3><div class="row"><button class="btn" data-act="diag">Save a diagnostics file…</button><span class="muted small">For a bug report: settings, instances, recent alerts and logs. Passwords and webhook addresses are left out.</span></div></div>`;
+    <div class="card"><h3>Diagnostics</h3><div class="row"><button class="btn" data-act="diag">Save a diagnostics file…</button><span class="muted small">For a bug report. Passwords and webhook addresses are left out.</span></div></div>`;
 }
 
 function wireAgentCards(fp, el) {
@@ -943,7 +981,7 @@ function wireAgentCards(fp, el) {
       ${r.ready ? `<p class="small" style="margin:8px 0 0"><span class="danger-text">This device can’t install updates yet:</span> ${esc(r.ready)}</p>` : ''}
       ${r.newer && !r.has_build ? `<p class="small" style="margin:8px 0 0">The release has no build for ${esc(archOf(c.info.arch))}.</p>` : ''}
       ${r.newer && r.has_build && !r.ready ? `<div class="row" style="margin-top:12px">${viaPc ? '' : '<button class="btn primary" data-act="au-dl">Update</button>'}<button class="btn ${viaPc ? 'primary' : ''}" data-act="au-push">${viaPc ? 'Send the update from this PC' : 'Send it from this PC instead'}</button></div>
-        <p class="muted small" style="margin:8px 0 0">${viaPc ? 'The device can’t reach GitHub, so this PC downloads it and sends it. ' : 'The device downloads it from GitHub. '}Only builds signed with the release key install. The agent restarts (servers keep running); if the new one doesn’t start, the device goes back by itself.</p>` : ''}
+        <p class="muted small" style="margin:8px 0 0">${viaPc ? 'The device can’t reach GitHub, so this PC downloads it and sends it. ' : 'The device downloads it from GitHub. '}The agent restarts: running servers save and stop, and the ones that start with the device come back.</p>` : ''}
       ${r.url ? `<div class="muted small" style="margin-top:8px">${esc(r.url)}</div>` : ''}
     </div>`;
     const dl = $('[data-act=au-dl]', box), push = $('[data-act=au-push]', box);
@@ -986,7 +1024,7 @@ function renderAppUpdate(box = $('.app-upd')) {
       : note(`<div><b>Version ${esc(rel.latest)} is out.</b> <span class="muted">This is ${esc(S.version)}.</span></div>
         ${notes ? `<pre class="au-notes">${esc(notes.slice(0, 1500))}${notes.length > 1500 ? '\n…' : ''}</pre>` : ''}
         ${hasSignedApp(rel) ? `<div class="row" style="margin-top:12px"><button class="btn primary" data-app-get>Update and restart</button></div>
-          <p class="muted small" style="margin:8px 0 0">Only a build signed with the release key installs. If the new version doesn’t open, this one comes back by itself. Game servers keep running; devices ask for their password again.</p>`
+          <p class="muted small" style="margin:8px 0 0">Game servers keep running. Devices ask for their password again.</p>`
           : '<p class="small" style="margin:8px 0 0">The release has no signed Apogee.exe, so it can’t be installed from here: download it from the release’s page.</p>'}
         ${rel.url ? `<div class="muted small" style="margin-top:8px">${esc(rel.url)}</div>` : ''}`));
   }

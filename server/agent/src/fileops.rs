@@ -172,6 +172,70 @@ pub fn transfer(files: &Files, paths: &[String], dest_dir: &str, copy: bool, emi
     Ok(serde_json::json!({ "items": out }))
 }
 
+/// How many items a search gives at most.
+const FOUND_MAX: usize = 500;
+
+/// Whether a name (lowercase) is what was searched for (lowercase): it's in there, or with "*" it's the whole name.
+fn name_fits(name: &str, query: &str) -> bool {
+    if !query.contains('*') {
+        return name.contains(query);
+    }
+    let parts: Vec<&str> = query.split('*').collect();
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    let Some(mut rest) = name.strip_prefix(first).and_then(|r| r.strip_suffix(last)) else { return false };
+    parts[1..parts.len() - 1].iter().all(|p| match rest.find(p) {
+        Some(i) => {
+            rest = &rest[i + p.len()..];
+            true
+        }
+        None => false,
+    })
+}
+
+/// Everything under a folder whose name fits, the nearest first. Links are found but not followed, and the trash and
+/// the kernel's own folders are left out (unless it starts in one).
+pub fn search(files: &Files, path: &str, query: &str, stop: &AtomicBool) -> anyhow::Result<serde_json::Value> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        anyhow::bail!("search for what?");
+    }
+    let top = files.resolve(path, true)?;
+    let not_files = ["/proc", "/sys", "/dev", "/run"].map(Path::new);
+    let mut found = vec![];
+    let mut truncated = false;
+    let mut todo = std::collections::VecDeque::from([top.clone()]);
+    'all: while let Some(dir) = todo.pop_front() {
+        // (one that can't be read is passed over; the first one says why)
+        let items = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if dir == top => anyhow::bail!("{path}: {e}"),
+            Err(_) => continue,
+        };
+        let mut items: Vec<_> = items.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for e in items {
+            if stop.load(Ordering::Relaxed) {
+                anyhow::bail!("stopped");
+            }
+            let at = e.path();
+            if name_fits(&e.file_name().to_string_lossy().to_lowercase(), &query) {
+                if found.len() == FOUND_MAX {
+                    truncated = true;
+                    break 'all;
+                }
+                if let Some(mut d) = crate::files::describe(&e) {
+                    d.name = at.strip_prefix(&top).unwrap_or(&at).to_string_lossy().into();
+                    found.push(d);
+                }
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != crate::files::TRASH && !not_files.contains(&at.as_path()) {
+                todo.push_back(at);
+            }
+        }
+    }
+    Ok(serde_json::json!({ "path": files.shown(&top), "entries": found, "truncated": truncated }))
+}
+
 /// What kind of archive a file name says it is.
 #[derive(Debug, PartialEq)]
 pub enum ArchiveKind {
@@ -378,6 +442,37 @@ mod tests {
         std::fs::write(d.join("srv/b/f.txt"), "other").unwrap();
         assert!(transfer(&f, &["a/f.txt".into()], "b", false, &emit, &stop).is_err());
         assert!(transfer(&f, &["a".into()], "a/sub", false, &emit, &stop).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn searches_below_a_folder() {
+        let d = std::env::temp_dir().join(format!("sat-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["srv/carbon/plugins", "srv/carbon/configs", "srv/.satellite-trash/1", "outside"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        for p in ["srv/kits.txt", "srv/carbon/plugins/Kits.cs", "srv/carbon/configs/Kits.json", "srv/carbon/configs/Other.json", "srv/.satellite-trash/1/Kits.old", "outside/Kits.secret"] {
+            std::fs::write(d.join(p), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(d.join("outside"), d.join("srv/carbon/out")).unwrap();
+        let f = files(&d);
+        let go = AtomicBool::new(false);
+        let names = |path: &str, q: &str| -> Vec<String> { search(&f, path, q, &go).unwrap()["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect() };
+        // any case, nearest first; not in the trash, nor through the link that leads out
+        assert_eq!(names("/", " KITS "), ["kits.txt", "carbon/configs/Kits.json", "carbon/plugins/Kits.cs"]);
+        assert_eq!(names("/", "*.json"), ["carbon/configs/Kits.json", "carbon/configs/Other.json"]);
+        assert_eq!(names("carbon", "k*s.cs"), ["plugins/Kits.cs"]);
+        assert_eq!(names("/", "out"), ["carbon/out"]);
+        assert_eq!(names("/.satellite-trash", "kits"), ["1/Kits.old"]);
+        assert!(names("/", "nothing").is_empty());
+        assert!(search(&f, "/", "  ", &go).is_err() && search(&f, "/../outside", "kits", &go).is_err() && search(&f, "/carbon/out", "kits", &go).is_err());
+        assert!(search(&f, "/", "kits", &AtomicBool::new(true)).is_err(), "it can be stopped");
+        for n in 0..FOUND_MAX + 5 {
+            std::fs::write(d.join(format!("srv/many-{n}")), "").unwrap();
+        }
+        let r = search(&f, "/", "many-", &go).unwrap();
+        assert!(r["truncated"] == true && r["entries"].as_array().unwrap().len() == FOUND_MAX);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

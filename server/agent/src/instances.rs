@@ -90,13 +90,21 @@ impl Registry {
     /// Loads instances.json; the first time, the server from the agent's settings becomes the first instance.
     pub fn load(state: Arc<State>, legacy: Option<&crate::config::ServerConfig>) -> anyhow::Result<Arc<Registry>> {
         let path = state.dir.join("instances.json");
-        let saved: Saved = match std::fs::read(&path) {
+        let mut saved: Saved = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
             Err(_) => match legacy {
                 Some(c) => Saved { root: c.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| c.dir.clone()), instances: vec![from_legacy(c, &state)] },
                 None => Saved::default(),
             },
         };
+        let total_mb = crate::stats::mem_total() >> 20;
+        let mut repaired = false;
+        for s in &mut saved.instances {
+            if crate::limits::repair(&mut s.limits, total_mb) {
+                repaired = true;
+                eprintln!("{}: its memory limit was above what the device has; it's {} now", s.id, if s.limits.memory_mb > 0 { format!("{} MB", s.limits.memory_mb) } else { "off".into() });
+            }
+        }
         let (changes, _) = broadcast::channel(256);
         let r = Arc::new(Registry {
             state: state.clone(),
@@ -105,7 +113,7 @@ impl Registry {
             changes,
         });
         let _ = REG.set(r.clone());
-        if !path.exists() && !r.list.read().unwrap().is_empty() {
+        if repaired || !path.exists() && !r.list.read().unwrap().is_empty() {
             r.save()?;
         }
         Ok(r)

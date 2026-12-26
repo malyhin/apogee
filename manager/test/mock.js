@@ -4,12 +4,13 @@
   const fp = 'a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00';
   let known = window.__MOCK_KNOWN__ ? [{ fingerprint: fp, short_fp: 'A1B2-C3D4-E5F6-0718', name: 'raspberrypi', addr: '192.168.88.20:47860', user: 'mike', mode: 'full', online: true, connected: false }] : [];
   const nearby = [{ name: 'raspberrypi', host: 'raspberrypi.local.', addrs: ['192.168.88.20'], port: 47860, fingerprint: fp, mode: 'full', version: '0.1.0' }, { name: 'nas-box', host: 'nas.local.', addrs: ['192.168.88.31'], port: 47860, fingerprint: 'ff', mode: 'server', version: '0.1.0' }];
+  // window.__NO_FEATURES__ = ['file_search', …] for an agent without those
   // window.__MOCK_ARCH__ = 'x86_64' to look at an x86-64 device (the setup wizard offers SteamCMD there, and its
   // servers have a Mods tab: __CARBON__ = '2.0.270' has Carbon and some plugins on them, __OXIDE__ = true has Oxide)
   const arch = window.__MOCK_ARCH__ || 'aarch64';
   let settings = {};
   try { settings = JSON.parse(localStorage.getItem('mock-settings') || '{}'); } catch (_) {}
-  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start', 'mods', 'allow_full', 'sandbox'];
+  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start', 'mods', 'allow_full', 'sandbox', 'clear_alerts', 'file_search'].filter((f) => !(window.__NO_FEATURES__ || []).includes(f));
   const info = { features: FEATURES, last_update: window.__LAST_UPDATE__ || null, name: 'Aquila Ferox', words: 'Aquila Ferox', hostname: 'raspberrypi', os: 'Debian GNU/Linux 13 (trixie)', arch, version: '0.1.0', mode: 'full', setup_done: true, page_size: 4096, privileged: true, fingerprint: fp, server_name: 'Rust (Ferrite)' };
   const fresh = { ...info, mode: null, setup_done: false, page_size: arch === 'aarch64' ? 16384 : 4096, server_name: null };
 
@@ -48,6 +49,15 @@
     transfer: (o) => fakeJob(() => ({ items: o.paths.map((p) => { const a = norm(p), name = a.split('/').pop(), d = norm(o.dest_dir); let to = `${d}/${name}`; if (o.copy) { let n = 1; while (files.has(to)) to = `${d}/${name.replace(/(\.[^.]*)?$/, ` copy${n++ > 1 ? ' ' + (n - 1) : ''}$1`)}`; copyTree(a, to); } else moveTree(a, to); return to; }) }), o.copy ? 'Copying' : 'Moving'),
     extract: (o) => fakeJob(() => { const d = `${norm(o.dest_dir)}/mods`; mkdir(d); put(`${d}/Kits.cs`, 'class Kits {}\n'); put(`${d}/readme.md`, '# Mods\n'); return { dir: d }; }, 'Unpacking 2 items'),
     stop_job: () => null,
+    search_files: (o) => fakeJob(() => {
+      window.__SEARCHED__ = o;
+      const d = norm(o.path), q = o.query.trim().toLowerCase();
+      const like = q.includes('*') ? new RegExp(`^${q.split('*').map((p) => p.replace(/[^a-z0-9 _-]/g, '\\$&')).join('.*')}$`) : null;
+      const under = [...files.keys()].filter((k) => k.startsWith(d === '/' ? '/' : `${d}/`) && k !== '/' && !k.slice(d.length).includes('.satellite-trash/'));
+      const hits = under.filter((k) => { const n = k.split('/').pop().toLowerCase(); return like ? like.test(n) : n.includes(q); }).map((k) => ({ ...entry(k), name: k.slice(d === '/' ? 1 : d.length + 1) }));
+      hits.sort((a, b) => a.name.split('/').length - b.name.split('/').length || a.name.localeCompare(b.name));
+      return { path: d, entries: hits.slice(0, 500), truncated: hits.length > 500 };
+    }, null),
   };
   // instances: the main server (running) and a second one (stopped)
   const RP = (b) => [{ name: 'game', proto: 'udp', port: b }, { name: 'rcon', proto: 'tcp', port: b + 1 }, { name: 'query', proto: 'udp', port: b + 2 }, { name: 'app', proto: 'tcp', port: b + 67 }];
@@ -66,7 +76,7 @@
   const hist = { stats_days: 7, console_days: 7 };
   const dayIso = (k) => { const t = new Date(Date.now() - k * 86400000); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
   const instOps = {
-    list_instances: () => ({ root: '/home/mike/rust-server', root_real: '/home/mike/rust-server', arch, agent_user: 'mike', limits: window.__NO_LIMITS__ ? { memory: false, cpu: false, why: 'This device uses the older cgroup layout (v1); limits need cgroup v2.' } : { memory: true, cpu: true, why: null }, threads: arch === 'x86_64' ? 12 : 4, mem_total: (arch === 'x86_64' ? 16 : 8) * 2 ** 30, instances: instances.map((x) => ({ ...x, dir_shown: x.dir, status: statuses[x.id] })) }),
+    list_instances: () => ({ root: '/home/mike/rust-server', root_real: '/home/mike/rust-server', arch, agent_user: 'mike', limits: window.__NO_LIMITS__ ? { memory: false, cpu: false, why: 'This device uses the older cgroup layout (v1); limits need cgroup v2.' } : { memory: true, cpu: true, why: null }, threads: arch === 'x86_64' ? 12 : 4, mem_total: (arch === 'x86_64' ? 32009 : 7900) * 2 ** 20 * (FEATURES.includes('file_search') ? 1 : 1024), instances: instances.map((x) => ({ ...x, dir_shown: x.dir, status: statuses[x.id] })) }),
     get_history_settings: () => ({ ...hist, choices: [0, 1, 3, 7, 14, 30, 90], stats_bytes: hist.stats_days * 310000, console_bytes: hist.console_days * 4200000 }),
     set_history_settings: (o) => { if (o.stats_days != null) hist.stats_days = o.stats_days; if (o.console_days != null) hist.console_days = o.console_days; window.__HIST__ = { ...hist }; return instOps.get_history_settings(); },
     // a day and a half of history, with the device off for a while in the middle
@@ -212,6 +222,7 @@
     get_alert_settings: () => alertSet,
     set_alert_settings: (o) => { window.__ALERTSET__ = o.settings; const short = (u, set) => (!u ? '' : u.endsWith('/…') ? u : u.split('/').slice(0, 3).join('/') + '/…'); alertSet = { ...o.settings, discord_url: short(o.settings.discord_url), webhook_url: short(o.settings.webhook_url), discord_set: !!o.settings.discord_url, webhook_set: !!o.settings.webhook_url }; return alertSet; },
     list_alerts: (o) => ({ alerts: alerts.filter((a) => a.id > (o.after || 0)) }),
+    clear_alerts: (o) => { window.__CLEARED__ = o.ids; const n = alerts.length; alerts = alerts.filter((a) => !o.ids.includes(a.id)); return { cleared: n - alerts.length }; },
     test_alert: () => { raise('test', null, 'A test alert from Aquila Ferox.'); return { discord: alertSet.discord_set, webhook: alertSet.webhook_set, error: null }; },
     reachability: async (o) => { await new Promise((r) => setTimeout(r, 400)); const up = isUp(o.instance); return { public_ip: '93.184.216.34', lan: ['192.168.88.20'], game_port: 28015, query_port: 28017, running: up, up_secs: 3000, listening: up, reachable: !up ? 'no' : window.__NOT_LISTED__ ? 'unknown' : 'yes', answers_lan: up, answers_public: up && !window.__NOT_LISTED__, listed: up, steam: up && !window.__NOT_LISTED__ ? [{ addr: '93.184.216.34:28017', name: 'Rust on a Raspberry Pi', players: 3, max_players: 10, map: 'Procedural Map' }] : [], others_at_address: 0, hint: !up ? 'It isn’t running: start it, wait until it’s ready, and check again.' : window.__NOT_LISTED__ ? 'It didn’t answer at 93.184.216.34:28017. Usually that means the ports aren’t forwarded: forward UDP 28015 and 28017 on your router to 192.168.88.20 (and TCP 28082 for the Rust+ app). If they are, your router may just not loop connections from inside back in: ask someone outside to join, or try from a phone off Wi-Fi. Steam lists it, but only because the server announced itself; that works without forwarding.' : 'It answers at 93.184.216.34:28017, the address players use: the ports are forwarded. Steam lists it, so players can find it in the server browser.' }; },
     players: (o) => { needUp(o.instance); return { players: o.instance === 'rust-ferrite' ? players : [] }; },
@@ -235,7 +246,7 @@
     t++;
     const w = (a, b) => a + (Math.sin(t / 4) + 1) * b;
     emit('device-event', { fp, ev: { kind: 'stats', time_unix: Date.now() / 1000,
-      system: { cpu_percent: w(18, 9), cpu_cores: Array.from({ length: window.__MOCK_ARCH__ === 'x86_64' ? 12 : 4 }, (_, i) => w(10 + i * 2, 6)), cpu_physical: window.__MOCK_ARCH__ === 'x86_64' ? 6 : 0, load: [1.12, 1.05, 0.98], mem_total: 4091412 * 1024, mem_available: (1067404 - t * 100) * 1024, swap_total: 2147483648, swap_used: 649 * 1048576, temp_c: w(58, 3), uptime_secs: 92000 + t * 2, net_rx_bps: w(42000, 9000), net_tx_bps: w(118000, 20000), disks: [{ mount: '/', total: 117e9, used: 31e9 }] },
+      system: { cpu_percent: w(18, 9), cpu_cores: Array.from({ length: window.__MOCK_ARCH__ === 'x86_64' ? 12 : 4 }, (_, i) => w(10 + i * 2, 6)), cpu_physical: window.__MOCK_ARCH__ === 'x86_64' ? 6 : 0, load: [1.12, 1.05, 0.98], mem_total: (arch === 'x86_64' ? 32009 : 7900) * 2 ** 20, mem_available: (arch === 'x86_64' ? 21000 : 3100) * 2 ** 20 - t * 1e5, swap_total: 2147483648, swap_used: 649 * 1048576, temp_c: w(58, 3), uptime_secs: 92000 + t * 2, net_rx_bps: w(42000, 9000), net_tx_bps: w(118000, 20000), disks: [{ mount: '/', total: 117e9, used: 31e9 }] },
       instances: instances.filter((x) => statuses[x.id]?.state === 'running').map((x, i) => ({ id: x.id,
         process: { pid: statuses[x.id].pid, rss: (2574 - i * 900 + Math.sin(t / 3) * 20) * 1048576, swap: 610 * 1048576, cpu_percent: w(55 - i * 20, 20), threads: 44, uptime_secs: 13853 + t * 2 },
         game: { fps: w(110 - i * 30, 8), players: 3 - i * 2, max_players: 10, queued: 0, entities: 69065, managed_memory_mb: 1262, hostname: 'Rust on a Raspberry Pi', map: 'Procedural Map', protocol: '2637.291.1' } })) } });

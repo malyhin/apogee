@@ -380,7 +380,9 @@ fn properties(r: &Room, limits: &satellite_proto::Limits, exe: &Path) -> Vec<Str
         "LockPersonality=yes",
         "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
         "SystemCallArchitectures=native",
-        "SystemCallFilter=@system-service",
+        // mincore isn't in that group: Harmony (Carbon, Oxide) looks with it where memory is free, and can't patch a
+        // thing without. It only tells a program about its own memory
+        "SystemCallFilter=@system-service mincore",
         // no links or pipes: the agent works in this folder too, and could be led out of it by one (io_uring makes
         // links as well, past this filter)
         "SystemCallFilter=~symlink symlinkat mknod mknodat io_uring_setup io_uring_enter io_uring_register",
@@ -822,7 +824,7 @@ mod tests {
         // (never dropped: that would clear a real one)
         let r = std::mem::ManuallyDrop::new(Room { id: "x".into(), dir: "/run/satellite/sandbox/x".into(), slot: 3, network: true });
         let p = properties(&r, &satellite_proto::Limits { memory_mb: 2048, cpu_percent: 150 }, Path::new("/usr/local/bin/satellite-agent"));
-        for want in ["BindPaths=/run/satellite/sandbox/x/files:/server", "NetworkNamespacePath=/run/netns/satellite-3", "MemoryMax=2048M", "CPUQuota=150%", "NoNewPrivileges=yes"] {
+        for want in ["BindPaths=/run/satellite/sandbox/x/files:/server", "NetworkNamespacePath=/run/netns/satellite-3", "MemoryMax=2048M", "CPUQuota=150%", "NoNewPrivileges=yes", "SystemCallFilter=@system-service mincore"] {
             assert!(p.iter().any(|x| x == want), "{want}");
         }
     }

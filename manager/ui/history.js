@@ -227,9 +227,9 @@ async function renderHistoryCard(fp, card, onChange = null) {
   if (!s || !document.body.contains(card)) return;
   const sel = (cls, v) => `<select class="${cls}">${KEEP_CHOICES.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   card.innerHTML = `<h3>History on this device</h3>
-    <div class="set-row"><div><div>Stats</div><div class="muted small">CPU, memory, temperature and network, and each instance’s FPS, players, CPU and memory: a minute’s averages at a time. Charts can go back this far.</div></div><div class="set-ctl">${sel('h-stats', s.stats_days)}</div></div>
-    <div class="set-row"><div><div>Console logs</div><div class="muted small">Everything each instance’s console shows, one file a day, to read and search in its Console tab.</div></div><div class="set-ctl">${sel('h-console', s.console_days)}</div></div>
-    <div class="muted small">Using ${fmtBytes(s.stats_bytes)} for stats and ${fmtBytes(s.console_bytes)} for console logs. Older days are deleted every hour.</div>`;
+    <div class="set-row"><div><div>Stats</div><div class="muted small">How far back the charts go.</div></div><div class="set-ctl">${sel('h-stats', s.stats_days)}</div></div>
+    <div class="set-row"><div><div>Console logs</div><div class="muted small">In each instance’s Console tab, under Logs.</div></div><div class="set-ctl">${sel('h-console', s.console_days)}</div></div>
+    <div class="muted small">Using ${fmtBytes(s.stats_bytes)} for stats and ${fmtBytes(s.console_bytes)} for console logs.</div>`;
   const want = { stats_days: s.stats_days, console_days: s.console_days };
   const what = { stats_days: 'stats', console_days: 'console logs' };
   card.hist = {
@@ -256,25 +256,24 @@ async function renderHistoryCard(fp, card, onChange = null) {
 /** The Limits card's HTML for an instance. */
 function limitsCardHtml(c, x) {
   const sup = c.limitsSupport || { memory: false, cpu: false, why: 'This device’s agent is older: update it for limits.' };
-  const memGb = Math.max(0.25, Math.round(((c.memTotal || 0) / 2 ** 30) * 4) / 4);
+  const memGb = Math.max(0.25, Math.floor(((c.memTotal || 0) / 2 ** 30) * 4) / 4);
   const threads = c.threads || c.stats?.system?.cpu_cores?.length || 1;
   const l = x.limits || { memory_mb: 0, cpu_percent: 0 };
   const memVal = l.memory_mb ? Math.round((l.memory_mb / 1024) * 100) / 100 : Math.min(memGb, Math.max(1, Math.round(memGb / 2)));
   const cpuVal = l.cpu_percent ? l.cpu_percent / 100 : Math.max(0.5, Math.min(threads, Math.round(threads / 2)));
   return `<div class="card limits-card">
     <h3>Limits</h3>
-    <p class="muted small" style="margin:0 0 8px">How much of the device this instance may use, so one server can’t starve the others. They apply at the next start.</p>
+    <p class="muted small" style="margin:0 0 8px">Applied at the next start.</p>
     <div class="lim-row ${sup.memory ? '' : 'off'}">
-      <label class="switch"><input type="checkbox" class="l-mem-on" ${l.memory_mb ? 'checked' : ''} ${sup.memory ? '' : 'disabled'}> Memory</label>
+      <label class="switch" title="Past it, the server’s memory is swapped out; if that isn’t enough, it’s stopped"><input type="checkbox" class="l-mem-on" ${l.memory_mb ? 'checked' : ''} ${sup.memory ? '' : 'disabled'}> Memory</label>
       <input type="number" class="l-mem mono" min="0.25" max="${memGb}" step="0.25" value="${memVal}" ${sup.memory && l.memory_mb ? '' : 'disabled'} aria-label="Memory limit in GB">
-      <span class="muted small">GB of ${memGb} GB</span>
+      <span class="muted small">GB of ${c.memTotal ? fmtBytes(c.memTotal) : '–'}</span>
     </div>
     <div class="lim-row ${sup.cpu ? '' : 'off'}">
-      <label class="switch"><input type="checkbox" class="l-cpu-on" ${l.cpu_percent ? 'checked' : ''} ${sup.cpu ? '' : 'disabled'}> CPU</label>
+      <label class="switch" title="Past it, the server is slowed down"><input type="checkbox" class="l-cpu-on" ${l.cpu_percent ? 'checked' : ''} ${sup.cpu ? '' : 'disabled'}> CPU</label>
       <input type="range" class="l-cpu" min="0.5" max="${threads}" step="0.5" value="${cpuVal}" ${sup.cpu && l.cpu_percent ? '' : 'disabled'} aria-label="CPU limit in threads">
       <span class="muted small l-cpu-val"></span>
     </div>
-    <p class="muted small" style="margin:8px 0 0">Past the memory limit, the device swaps the server’s memory out, and stops the server if that isn’t enough (restart after a crash brings it back). The CPU limit slows it down instead.</p>
     ${sup.why ? `<p class="small lim-why">${esc(sup.why)}</p>` : ''}
   </div>`;
 }

@@ -237,6 +237,8 @@ pub enum Op {
     SetAlertSettings { settings: AlertSettings },
     /// Alerts kept on the device after `after` (an alert id; 0: all kept).
     ListAlerts { #[serde(default)] after: u64 },
+    /// Forgets these alerts (by id), on the device and so for every manager.
+    ClearAlerts { ids: Vec<u64> },
     /// Sends a test alert everywhere alerts go.
     TestAlert,
     // ---- outside reachability (through Steam's server list) ----
@@ -322,7 +324,10 @@ pub enum Op {
     Transfer { paths: Vec<String>, dest_dir: String, #[serde(default)] copy: bool },
     /// Unpack a .zip, .tar, .tar.gz, .tgz, .tar.xz or .tar.bz2 into `dest_dir`. Returns a job id.
     Extract { archive: String, dest_dir: String },
-    /// Stop a running copy, move or unpack.
+    /// Items anywhere under `path` whose name has `query` in it (any case; with "*", the whole name: "*.json"). A job;
+    /// its result: { path, entries, truncated }, each entry's name being its path from there, the nearest first.
+    SearchFiles { path: String, query: String },
+    /// Stop a running copy, move, unpack or search.
     StopJob { job: u64 },
 
     // ---- setup (only until setup is finished; afterwards on the device: sudo satellite-agent reset-setup) ----
