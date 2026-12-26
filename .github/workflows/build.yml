@@ -43,6 +43,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
         working-directory: manager/src-tauri
+      - run: cargo test --release
+        working-directory: manager/src-tauri
       - uses: actions/upload-artifact@v4
         with:
           name: apogee-windows

@@ -111,7 +111,22 @@ key, and a manager can only start a transfer between devices it's logged in to.
 - **Where it comes from.** Downloads come from `github.com/<repo>/releases` over HTTPS (the repository is built
   into the agent, or named by the manager); the signature is what's trusted, not the download.
 
+## App updates
+
+- **Only signed builds.** The app checks `Apogee.exe` from a release like the agent checks its own: the same
+  release key (its public half is built into the app too), over the file's name and SHA-256, so an agent's build
+  can't pass for the app. Nothing is written to disk before the signature is good, and it's checked once more right
+  before the new file takes the old one's place.
+- **Only the version you asked for.** The signature doesn't cover the version, so an old release is validly signed as
+  well. The app asks the checked build for its version: an update must be newer than the app itself, and going back
+  must give exactly the version you chose. It never goes back past 1.0.2.
+- **Rollback.** The old version stays until the new one's window is up (a minute at most), and goes back if it isn't.
+- **What it doesn't protect from.** The app runs as you, from a folder you can write to: a program already running
+  as you could replace `Apogee.exe` with or without updates.
+
 ## Outside connections
+
+The app connects to your devices, and to GitHub when you check for or install an update.
 
 The agent connects out only for these, each when asked or set up: GitHub (agent updates), Steam's CDN and
 SteamCMD (installing and updating the game), `api.ipify.org` or `icanhazip.com` and Steam's web API

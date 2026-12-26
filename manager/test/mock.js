@@ -188,7 +188,7 @@
         await new Promise((r) => setTimeout(r, 30));
         switch (cmd) {
           case 'set_ui_scale': window.__SCALE__ = a.scale; document.documentElement.style.zoom = String(a.scale); return null;
-          case 'manager_info': return { short_fp: '7F3A-11C0-9B2E-4D85', version: '0.1.0', data_dir: 'C:\\Users\\mike\\AppData\\Roaming\\dev.satellite.manager' };
+          case 'manager_info': return { short_fp: '7F3A-11C0-9B2E-4D85', version: '0.1.0', oldest: '0.0.5', repo: 'mike/satellite', data_dir: 'C:\\Users\\mike\\AppData\\Roaming\\dev.satellite.manager' };
           case 'get_settings': return settings;
           case 'list_themes': return JSON.parse(localStorage.getItem('mock-themes') || '[]');
           case 'save_theme': { const all = JSON.parse(localStorage.getItem('mock-themes') || '[]').filter((t) => t.id !== a.theme.id); all.push(a.theme); localStorage.setItem('mock-themes', JSON.stringify(all)); return null; }
@@ -196,7 +196,11 @@
           case 'save_text_as': window.__SAVED_TEXT__ = a.text; return `C:\\Users\\mike\\Downloads\\${a.name}`;
           case 'reveal': return null;
           case 'notify': (window.__NOTIFIED__ = window.__NOTIFIED__ || []).push(a); return null;
-          case 'latest_release': return { tag: 'v0.2.0', latest: '0.2.0', notes: 'New things', url: 'https://github.com/mike/satellite/releases/tag/v0.2.0', assets: ['satellite-agent-aarch64', 'satellite-agent-aarch64.sig', 'satellite-agent-x86_64', 'satellite-agent-x86_64.sig'] };
+          case 'latest_release': return { tag: 'v0.2.0', latest: '0.2.0', notes: 'New things', url: 'https://github.com/mike/satellite/releases/tag/v0.2.0', assets: [...(window.__NO_APP_SIG__ ? ['Apogee.exe'] : ['Apogee.exe', 'Apogee.exe.sig']), 'satellite-agent-aarch64', 'satellite-agent-aarch64.sig', 'satellite-agent-x86_64', 'satellite-agent-x86_64.sig'] };
+          case 'list_releases': { const all = ['Apogee.exe', 'Apogee.exe.sig']; return window.__NO_RELEASES__ ? [] : [['0.2.0', all], ['0.1.0', all], ['0.0.10', all], ['0.0.9', all, 'Fixes for the console'], ['0.0.8', ['Apogee.exe']], ['0.0.5', all], ['0.0.4', all]].map(([v, assets, notes], i) => ({ tag: `v${v}`, latest: v, notes: notes || '', url: '', assets, published: new Date(Date.now() - i * 864e6).toISOString() })); }
+          case 'app_update_download': window.__APP_GET__ = a; for (let i = 1; i <= 5; i++) { await new Promise((r) => setTimeout(r, window.__SLOW__ || 60)); emit('fetch-progress', { job: a.job, done: i * 2.4e6, total: 12e6 }); } if (window.__BAD_SIG__) throw 'the signature doesn\'t match: this build wasn\'t signed with the release key'; return a.tag.slice(1);
+          case 'app_update_restart': window.__RESTARTED__ = (window.__RESTARTED__ || 0) + 1; return null;
+          case 'window_up': return window.__UPDATE_NEWS__ || null;
           case 'fetch_agent_build': for (let i = 1; i <= 4; i++) { await new Promise((r) => setTimeout(r, 60)); emit('fetch-progress', { job: a.job, done: i * 2e6, total: 8e6 }); } window.__FETCHED__ = a; return { path: 'C:\\Temp\\satellite-agent-builds\\satellite-agent-aarch64', signature: 'satellite-sig-v1 AAAA', size: 8e6 };
           case 'stop_transfer': window.__STOPPED__ = a.job; return null;
           case 'pick_upload': return a.folder ? ['C:\\Users\\mike\\Documents\\plugins'] : ['C:\\Users\\mike\\Downloads\\Backpacks.cs'];

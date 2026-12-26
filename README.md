@@ -21,7 +21,7 @@ network, pairs with them, and gives you everything in one window.
   built-in editor (the one VS Code uses).
 - **Setup in the app:** pick a game server (Rust via Steam on x86-64, or the Ferrite package on ARM) and how much
   Apogee may do on the device.
-- **Signed updates** for the agent, from GitHub releases, with an automatic rollback.
+- **Signed updates** for the app and the agent, from GitHub releases, with an automatic rollback.
 - **Themes:** presets, or your own colours, gradients, pictures and CSS ([how](docs/ThemeGuide.md)).
 - **Safe by design:** pairing with a code shown on the device, pinned TLS on both sides, passwords, and an audit
   log. See [docs/SECURITY.md](docs/SECURITY.md).
@@ -64,11 +64,13 @@ apogee/
 │   │                           setup, stats, rcon, pty, state, config
 │   ├── cli/                    satellite-cli: a command-line manager for tests and scripts, and
 │   │                           the release signing (keygen, sign, verify)
-│   ├── keys/update.pub         the public half of the release key (agents check updates with it)
+│   ├── keys/update.pub         the public half of the release key (agents and the app check
+│   │                           updates with it)
 │   └── install.sh              installs the agent on a device
 ├── manager/                    Apogee, the Windows app (Tauri)
 │   ├── src-tauri/              its Rust side: commands for the window, transfers, dialogs,
-│   │   │                       release downloads, notifications
+│   │   │                       release downloads, notifications (src/main.rs), and the app's
+│   │   │                       own updates (src/update.rs)
 │   │   ├── icons/              the app icons: the .exe's, the window's (white and black),
 │   │   │                       and the drawings they're made from (source/)
 │   │   └── tauri.conf.json     window, bundle and security settings
@@ -77,7 +79,7 @@ apogee/
 │   │   ├── instances.js        instances: game types, their settings, new, copy, move
 │   │   ├── history.js          chart ranges, console logs, history settings, limits
 │   │   ├── manage.js           players, backups, schedules, game updates, wipes, reachability,
-│   │   │                       alerts, agent updates and diagnostics
+│   │   │                       alerts, agent and app updates, and diagnostics
 │   │   ├── files.js            the Files tab and the editor
 │   │   ├── themes.js           custom themes and their editor
 │   │   └── vendor/             xterm.js (terminals) and Monaco (the editor)

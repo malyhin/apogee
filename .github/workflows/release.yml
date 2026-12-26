@@ -1,6 +1,6 @@
 # The release workflow (copy to .github/workflows/release.yml). On a tag like v1.0.0 it builds Satellite, the agent,
-# for both CPUs, signs each build with the release key, builds Apogee for Windows, and publishes a GitHub release
-# with all of them and the agents' .sig files. Agents install only builds whose signature matches
+# for both CPUs, builds Apogee for Windows, signs each build with the release key, and publishes a GitHub release
+# with all of them and their .sig files. Agents and the app install only builds whose signature matches
 # server/keys/update.pub.
 #
 # Once, before the first release:
@@ -68,11 +68,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
         working-directory: manager/src-tauri
+        env:
+          SATELLITE_REPO: ${{ github.repository }}
       - name: Name it Apogee.exe
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item manager/src-tauri/target/release/apogee.exe out/Apogee.exe
+      - name: Sign, and check the signature as Apogee will
+        shell: pwsh
+        run: |
+          cargo run -q -p satellite-cli -- sign out/Apogee.exe
+          $key = Get-Content server/keys/update.pub | Where-Object { $_ -and $_ -notmatch '^#' }
+          cargo run -q -p satellite-cli -- verify out/Apogee.exe $key
+        env:
+          SATELLITE_SIGNING_KEY: ${{ secrets.SATELLITE_SIGNING_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: apogee-windows

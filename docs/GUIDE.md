@@ -336,7 +336,9 @@ The settings button at the bottom of the sidebar opens the app's own settings:
 - terminals: text size, scrollback, blinking cursor;
 - editor: text size, line wrap, minimap;
 - overview: how far back the charts go, °C or °F;
-- a confirmation before stopping, restarting or killing a server, and crash alerts.
+- a confirmation before stopping, restarting or killing a server, and crash alerts;
+- updates: a newer Apogee, or back to an earlier one (see [Updating](#updating)), and the GitHub repository releases
+  come from.
 
 They're kept in `settings.json` next to the paired devices.
 
@@ -362,8 +364,22 @@ the rename), or plain `.css` files the way Vencord themes are shared. Making one
 ## Updating
 
 Update the agent and the app together: they speak the same protocol version, and the app says which side to
-update if they don't match. Once a device runs an agent with updates (and your releases are signed: see
-[RELEASING.md](RELEASING.md)), its Settings → **Agent updates** installs new versions from GitHub.
+update if they don't match. Both install signed releases from GitHub (making them: [RELEASING.md](RELEASING.md)).
+
+**The app:** the app's Settings (the button at the bottom of the sidebar) → Updates → **Check for updates**, then
+**Update and restart**. It downloads the new `Apogee.exe` next to the one that's running, checks its signature and
+that it runs on this PC and is newer, then takes its place and opens again. It asks first if a file isn't saved or
+an upload, download or install is still going. Devices ask for their password again; the game servers don't
+notice. If the new version's window doesn't open within a minute, the old version comes back and says why. The
+app has to be in a folder you can write to (not `Program Files`, unless you replace the `.exe` by hand). Versions
+up to 1.0.1 can't do this yet: replace their `.exe` once with the one from the release's page.
+
+**Back to an earlier app:** if a new version gives you trouble, **Go back…** in the same place lists the earlier
+releases and installs the one you choose, the same way and with the same checks. 1.0.2 is the oldest it goes back
+to, the first version that can update itself. Paired devices, settings and themes stay; the agents on your devices
+keep their version.
+
+**The agents:** each device's Settings → **Agent updates**, once the device runs an agent with updates.
 
 Otherwise, from PowerShell on the PC, copying the project to the device and reinstalling the agent:
 ```powershell

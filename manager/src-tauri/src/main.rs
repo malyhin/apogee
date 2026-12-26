@@ -14,8 +14,11 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod update;
+
 const CLIENT_NAME: &str = "Apogee";
-/// The project's GitHub repository: where agent releases come from, unless the build names another (SATELLITE_REPO).
+/// The project's GitHub repository: where releases (the app's and the agent's) come from, unless the build names
+/// another (SATELLITE_REPO).
 const DEFAULT_REPO: &str = "malyhin/apogee";
 
 struct Device {
@@ -29,6 +32,12 @@ struct App {
     devices: tokio::sync::Mutex<HashMap<String, Arc<Device>>>,
     /// Stop switches of running uploads and downloads, by the job name the window gave them.
     stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// The signature of a downloaded update of the app, waiting for the restart.
+    staged: Mutex<Option<String>>,
+    /// The window is closed for an update, but the app isn't done.
+    updating: AtomicBool,
+    /// How an update went that this start is part of, for the window to tell once.
+    update_news: Mutex<Option<serde_json::Value>>,
 }
 
 impl App {
@@ -616,12 +625,13 @@ fn manager_info(app: State<'_, App>) -> serde_json::Value {
         "fingerprint": app.store.identity.fingerprint,
         "short_fp": satellite_proto::short_fp(&app.store.identity.fingerprint),
         "version": env!("CARGO_PKG_VERSION"),
+        "oldest": update::OLDEST,
         "data_dir": app.store.dir.to_string_lossy(),
         "repo": match option_env!("SATELLITE_REPO") { Some(r) if !r.trim().is_empty() => r, _ => DEFAULT_REPO },
     })
 }
 
-// ---------------- agent releases, fetched by this PC for devices without internet ----------------
+// ---------------- GitHub releases: the app's updates, and agent builds for devices without internet ----------------
 
 /// "owner/name", checked (it goes into URLs).
 fn check_repo(repo: &str) -> R<String> {
@@ -634,65 +644,153 @@ fn http() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).timeout_read(std::time::Duration::from_secs(60)).user_agent(concat!("apogee/", env!("CARGO_PKG_VERSION"))).build()
 }
 
-/// The newest release of the repository: { tag, latest, notes, url, assets }.
+/// Asks GitHub about the repository's releases: `what` is the end of the address.
+async fn ask_releases(repo: String, what: &'static str) -> R<serde_json::Value> {
+    let repo = check_repo(&repo)?;
+    tauri::async_runtime::spawn_blocking(move || http().get(&format!("https://api.github.com/repos/{repo}/releases{what}")).call().map_err(|e| format!("GitHub: {e}"))?.into_json().map_err(err)).await.map_err(err)?
+}
+
+/// A release as the window wants it: { tag, latest: its version, notes, url, assets, published }.
+fn release_view(r: &serde_json::Value) -> serde_json::Value {
+    let tag = r["tag_name"].as_str().unwrap_or_default();
+    let assets: Vec<&str> = r["assets"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+    serde_json::json!({ "tag": tag, "latest": tag.trim_start_matches('v'), "notes": r["body"], "url": r["html_url"], "assets": assets, "published": r["published_at"] })
+}
+
+/// The newest release of the repository.
 #[tauri::command]
 async fn latest_release(repo: String) -> R<serde_json::Value> {
-    let repo = check_repo(&repo)?;
-    tauri::async_runtime::spawn_blocking(move || -> R<serde_json::Value> {
-        let r: serde_json::Value = http().get(&format!("https://api.github.com/repos/{repo}/releases/latest")).call().map_err(|e| format!("GitHub: {e}"))?.into_json().map_err(err)?;
-        let tag = r["tag_name"].as_str().unwrap_or_default().to_string();
-        let assets: Vec<String> = r["assets"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect()).unwrap_or_default();
-        Ok(serde_json::json!({ "tag": tag, "latest": tag.trim_start_matches('v'), "notes": r["body"], "url": r["html_url"], "assets": assets }))
+    Ok(release_view(&ask_releases(repo, "/latest").await?))
+}
+
+/// The repository's releases, the newest 100, without pre-releases.
+#[tauri::command]
+async fn list_releases(repo: String) -> R<Vec<serde_json::Value>> {
+    let all = ask_releases(repo, "?per_page=100").await?;
+    Ok(all.as_array().into_iter().flatten().filter(|r| r["prerelease"] != true && r["draft"] != true).map(release_view).collect())
+}
+
+/// Where a release's files are: `tag`'s, or the newest release's.
+fn release_files(repo: &str, tag: &str) -> R<String> {
+    let repo = check_repo(repo)?;
+    if !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+        return Err("that isn't a release tag".into());
+    }
+    Ok(if tag.is_empty() { format!("https://github.com/{repo}/releases/latest/download") } else { format!("https://github.com/{repo}/releases/download/{tag}") })
+}
+
+fn get_file(url: &str) -> R<ureq::Response> {
+    http().get(url).call().map_err(|e| match e {
+        ureq::Error::Status(404, _) => format!("the release has no {}", url.rsplit('/').next().unwrap_or("")),
+        e => format!("GitHub: {e}"),
     })
-    .await
-    .map_err(err)?
+}
+
+/// Reads a download into `to`, telling the window how far it is ("fetch-progress"). Returns its size.
+fn save_file(handle: &AppHandle, resp: ureq::Response, to: &mut impl std::io::Write, job: &str) -> R<u64> {
+    use std::io::Read;
+    let total: Option<u64> = resp.header("content-length").and_then(|v| v.parse().ok());
+    let mut r = resp.into_reader().take(128 << 20);
+    let mut buf = vec![0u8; 64 << 10];
+    let (mut done, mut last) = (0u64, std::time::Instant::now());
+    loop {
+        let n = r.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            return Ok(done);
+        }
+        to.write_all(&buf[..n]).map_err(err)?;
+        done += n as u64;
+        if last.elapsed() > std::time::Duration::from_millis(200) {
+            last = std::time::Instant::now();
+            let _ = handle.emit("fetch-progress", serde_json::json!({ "job": job, "done": done, "total": total }));
+        }
+    }
 }
 
 /// Downloads a device's agent build and its signature from a release to a temporary file on this PC, for
 /// upload_file and then agent_update_install (the device checks the signature). Progress: "fetch-progress".
 #[tauri::command]
 async fn fetch_agent_build(handle: AppHandle, repo: String, tag: String, arch: String, job: String) -> R<serde_json::Value> {
-    let repo = check_repo(&repo)?;
     let arch = match arch.as_str() {
         a if a.starts_with("aarch64") || a.starts_with("arm64") => "aarch64",
         a if a.starts_with("x86_64") || a == "amd64" => "x86_64",
         a => return Err(format!("no agent builds for {a}")),
     };
-    if !tag.is_empty() && !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
-        return Err("that isn't a release tag".into());
-    }
+    let base = release_files(&repo, &tag)?;
     let asset = format!("satellite-agent-{arch}");
-    let base = if tag.is_empty() { format!("https://github.com/{repo}/releases/latest/download") } else { format!("https://github.com/{repo}/releases/download/{tag}") };
     tauri::async_runtime::spawn_blocking(move || -> R<serde_json::Value> {
-        use std::io::{Read, Write};
-        let get = |url: &str| http().get(url).call().map_err(|e| match e {
-            ureq::Error::Status(404, _) => format!("the release has no {}", url.rsplit('/').next().unwrap_or("")),
-            e => format!("GitHub: {e}"),
-        });
-        let signature = get(&format!("{base}/{asset}.sig"))?.into_string().map_err(err)?;
-        let resp = get(&format!("{base}/{asset}"))?;
-        let total: Option<u64> = resp.header("content-length").and_then(|v| v.parse().ok());
+        let signature = get_file(&format!("{base}/{asset}.sig"))?.into_string().map_err(err)?;
+        let resp = get_file(&format!("{base}/{asset}"))?;
         let dir = std::env::temp_dir().join("satellite-agent-builds");
         std::fs::create_dir_all(&dir).map_err(err)?;
         let path = dir.join(&asset);
         let mut f = std::fs::File::create(&path).map_err(err)?;
-        let mut r = resp.into_reader().take(128 << 20);
-        let mut buf = vec![0u8; 64 << 10];
-        let (mut done, mut last) = (0u64, std::time::Instant::now());
-        loop {
-            let n = r.read(&mut buf).map_err(err)?;
-            if n == 0 { break; }
-            f.write_all(&buf[..n]).map_err(err)?;
-            done += n as u64;
-            if last.elapsed() > std::time::Duration::from_millis(200) {
-                last = std::time::Instant::now();
-                let _ = handle.emit("fetch-progress", serde_json::json!({ "job": job, "done": done, "total": total }));
-            }
-        }
-        Ok(serde_json::json!({ "path": path.to_string_lossy(), "signature": signature.trim(), "size": done }))
+        let size = save_file(&handle, resp, &mut f, &job)?;
+        Ok(serde_json::json!({ "path": path.to_string_lossy(), "signature": signature.trim(), "size": size }))
     })
     .await
     .map_err(err)?
+}
+
+/// Downloads the app's build from a release and checks it (see update.rs): a newer one, or with `back` exactly the
+/// earlier one `tag` names. Returns its version; app_update_restart then installs it. Progress: "fetch-progress".
+#[tauri::command]
+async fn app_update_download(handle: AppHandle, app: State<'_, App>, repo: String, tag: String, back: bool, job: String) -> R<String> {
+    let base = release_files(&repo, &tag)?;
+    let (signature, version) = tauri::async_runtime::spawn_blocking(move || -> R<(String, String)> {
+        let want = if back { update::Want::Back(tag.trim_start_matches('v')) } else { update::Want::Newer };
+        want.check_target(env!("CARGO_PKG_VERSION")).map_err(err)?;
+        let files = update::Files::here().map_err(err)?;
+        files.check_replaceable().map_err(err)?;
+        let signature = get_file(&format!("{base}/{}.sig", update::ASSET))?.into_string().map_err(err)?;
+        let mut data = vec![];
+        save_file(&handle, get_file(&format!("{base}/{}", update::ASSET))?, &mut data, &job)?;
+        let version = files.stage(&update::public_key().map_err(err)?, &data, &signature, want, env!("CARGO_PKG_VERSION")).map_err(err)?;
+        Ok((signature, version))
+    })
+    .await
+    .map_err(err)??;
+    *app.staged.lock().unwrap() = Some(signature);
+    Ok(version)
+}
+
+/// Puts the downloaded version in place, closes the window and opens it. If it doesn't open, this one comes back and
+/// says so.
+#[tauri::command]
+async fn app_update_restart(handle: AppHandle, app: State<'_, App>) -> R<()> {
+    let signature = app.staged.lock().unwrap().take().ok_or("there's no update to install: check for updates again")?;
+    let files = update::Files::here().map_err(err)?;
+    let f = files.clone();
+    tauri::async_runtime::spawn_blocking(move || f.swap(&update::public_key()?, &signature)).await.map_err(err)?.map_err(err)?;
+    app.updating.store(true, Ordering::SeqCst);
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = files.start_new(env!("CARGO_PKG_VERSION")) {
+            let _ = std::process::Command::new(files.swap_back()).args([update::FAILED_ARG, &e.to_string()]).spawn();
+        }
+        handle.exit(0);
+    });
+    Ok(())
+}
+
+/// The window is up. After an update, that's what the old version waits for; returns how the update went, once:
+/// { updated_from } or { failed }.
+#[tauri::command]
+fn window_up(app: State<'_, App>) -> Option<serde_json::Value> {
+    let news = app.update_news.lock().unwrap().take()?;
+    if news.get("updated_from").is_some() {
+        update::say_ready();
+        clean_up_update();
+    }
+    Some(news)
+}
+
+fn clean_up_update() {
+    if let Ok(f) = update::Files::here() {
+        f.clean_up();
+    }
 }
 
 /// A Windows notification (alerts from devices).
@@ -764,10 +862,24 @@ fn carry_over_from_satellite(dir: &std::path::Path) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let update_news = match (args.first().map(String::as_str), args.get(1)) {
+        (Some(update::VERSION_ARG), _) => {
+            println!("{}", update::version_line());
+            return;
+        }
+        (Some(update::UPDATED_ARG), Some(from)) => Some(serde_json::json!({ "updated_from": from })),
+        (Some(update::FAILED_ARG), Some(why)) => Some(serde_json::json!({ "failed": why })),
+        _ => None,
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // (right after an update, once the window is up: until then the old .exe may be needed again)
+            if update_news.as_ref().is_none_or(|n| n.get("updated_from").is_none()) {
+                clean_up_update();
+            }
             let dir = app.path().app_data_dir()?;
             carry_over_from_satellite(&dir);
             let store = Store::open(&dir).map_err(|e| e.to_string())?;
@@ -784,7 +896,7 @@ fn main() {
                 Ok(d) => std::mem::forget(d),
                 Err(e) => eprintln!("device discovery is off: {e}"),
             }
-            app.manage(App { store, found, devices: Default::default(), stops: Default::default() });
+            app.manage(App { store, found, devices: Default::default(), stops: Default::default(), staged: Default::default(), updating: Default::default(), update_news: Mutex::new(update_news) });
             follow_taskbar(app.handle().clone());
             // Development builds only: SATELLITE_E2E_SCRIPT=<file.js> runs a script in the window, for automated tests.
             #[cfg(debug_assertions)]
@@ -828,9 +940,21 @@ fn main() {
             delete_theme,
             manager_info,
             latest_release,
+            list_releases,
             fetch_agent_build,
+            app_update_download,
+            app_update_restart,
+            window_up,
             notify
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Apogee");
+        .build(tauri::generate_context!())
+        .expect("error while running Apogee")
+        .run(|handle, event| {
+            // closing the window ends the app, except while an update waits for the new version to open
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                if handle.state::<App>().updating.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

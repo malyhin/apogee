@@ -4,9 +4,9 @@ From an empty GitHub repository to a published release that devices update from.
 PowerShell on Windows, in the project folder (`Documents\Projects\apogee`). You need [Git](https://git-scm.com)
 and [Rust](https://rustup.rs).
 
-Agents install only updates signed with your **release key**. The key comes in two halves:
+Agents and the app install only updates signed with your **release key**. The key comes in two halves:
 
-- the **public key**: it goes into the repository, and into every agent you build;
+- the **public key**: it goes into the repository, and into every agent and app you build;
 - the **private key**: it signs the releases. It goes into a GitHub secret and a safe place of your own, and
   never into the repository.
 
@@ -82,18 +82,19 @@ Only workflows can read it; nobody can view it again on GitHub, you included (yo
 3. The **Actions** tab shows `release` running (about 10 to 15 minutes). It:
    - checks that the tag matches both versions and that the public key is set, and runs the tests;
    - builds the agent for arm64 and x86-64 and signs each build;
-   - builds `Apogee.exe`;
-   - publishes a release with notes made from the commits.
-4. **Releases** (on the repository's main page) then shows `v1.0.0` with five files: `Apogee.exe`,
-   `satellite-agent-aarch64`, `satellite-agent-aarch64.sig`, `satellite-agent-x86_64` and
-   `satellite-agent-x86_64.sig`. You can edit the notes on GitHub afterwards.
+   - builds `Apogee.exe` and signs it with the same key;
+   - publishes a release. Its notes link to the changes (and list merged pull requests, if there are any).
+4. **Releases** (on the repository's main page) then shows `v1.0.0` with six files: `Apogee.exe`,
+   `Apogee.exe.sig`, `satellite-agent-aarch64`, `satellite-agent-aarch64.sig`, `satellite-agent-x86_64` and
+   `satellite-agent-x86_64.sig`. You can edit the notes on GitHub afterwards: Apogee shows them with the update.
 
 If the run fails, open it in the Actions tab: the step with the red cross says why. The usual causes are a tag
 that doesn't match a version (fix the version, then delete and remake the tag: `git tag -d v1.0.0`,
 `git push origin :refs/tags/v1.0.0`) or the secret's name.
 
 Windows warns about the `.exe` the first time ("Windows protected your PC"), because it isn't code-signed:
-**More info → Run anyway**. Signing it needs a paid code-signing certificate.
+**More info → Run anyway**. The `.sig` is for Apogee's own updates, Windows doesn't know it; signing for Windows
+needs a paid code-signing certificate.
 
 ## 7. Put the agent on devices
 
@@ -119,7 +120,10 @@ repository is built into the agent and the app (`malyhin/apogee`, in `server/age
 1. Change the version in the three places (step 6), commit, tag `vX.Y.Z`, push with `--tags`.
 2. When the release is published: in Apogee, each device's **Settings → Agent updates → Check for updates →
    Update**. A device without internet: **Send it from this PC instead**.
-3. The new `Apogee.exe` is on the release page: download it and replace the old one.
+3. The app itself: its **Settings → Updates → Check for updates → Update and restart**. (Apogee 1.0.1 and older
+   can't yet: download `Apogee.exe` from the release page once and replace the old one.)
+
+Keep the older releases on GitHub: **Go back…** in Apogee's settings installs earlier versions from them.
 
 A tag like `v1.1.0-beta.1` marked as a **pre-release** on GitHub isn't "latest", so devices checking for updates
 don't see it.
@@ -128,5 +132,5 @@ don't see it.
 
 Make a new key pair (step 1), put the new public key in `server\keys\update.pub`, replace the GitHub secret, and
 release. Devices with the old key refuse that release (the signature doesn't match their key), so reinstall the
-agent on each once (step 7). If it leaked, do this right away: until then, whoever has it can sign updates your
-devices accept.
+agent on each once (step 7), and replace `Apogee.exe` by hand once. If it leaked, do this right away: until then, whoever has it can sign updates your
+devices and the app accept.

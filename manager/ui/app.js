@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS = {
   crashAlerts: true,
   notifyAlerts: true, // Windows notifications for devices' alerts
   alertSeen: {}, // fingerprint -> the newest alert id already shown
-  updateRepo: '', // GitHub "owner/name" for agent updates; empty: the one the agent (or this manager) was built from
+  updateRepo: '', // GitHub "owner/name" for updates; empty: the one the agent (or this app) was built from
   customTheme: null, // a theme id (themes.js), or null for the app's own look
   editorFontSize: 13,
   editorWordWrap: false,
@@ -191,7 +191,11 @@ let saveTimer = null;
 function setSettings(patch) {
   Object.assign(S.settings, patch);
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => invoke('save_settings', { settings: S.settings }).catch((e) => toast(`Couldn't save the settings: ${e}`, true)), 300);
+  saveTimer = setTimeout(saveSettingsNow, 300);
+}
+function saveSettingsNow() {
+  clearTimeout(saveTimer);
+  return invoke('save_settings', { settings: S.settings }).catch((e) => toast(`Couldn't save the settings: ${e}`, true));
 }
 const historyLen = () => Math.round((S.settings.historyMinutes * 60) / 2); // samples arrive every 2 s
 const fmtTemp = (c) => (c == null ? '–' : S.settings.tempUnit === 'f' ? `${(c * 9 / 5 + 32).toFixed(0)}°F` : `${c.toFixed(0)}°C`);
@@ -1672,13 +1676,19 @@ function settingsPage() {
       ${row('Windows notifications for alerts', 'While Apogee is in the background, and for alerts that came while it was closed.', sw('notifyAlerts'))}
     </div>
     <div class="card"><h3>Updates</h3>
-      ${row('Agent releases from', 'The GitHub repository (owner/name) devices update their agent from. Empty: the one they were built from.', `<input type="text" class="mono" data-repo spellcheck="false" placeholder="${esc(S.managerRepo || 'owner/name')}" value="${esc(st.updateRepo || '')}" style="width:240px">`)}
+      ${row('Apogee', `Version ${esc(S.version || '')} on this PC.`, '<button class="btn" data-app-check>Check for updates</button>')}
+      <div class="app-upd"></div>
+      ${row('Earlier versions', `If a new version gives you trouble. ${esc(S.oldest || '')} is the oldest you can go back to.`, '<button class="btn" data-app-older>Go back…</button>')}
+      ${row('Releases from', 'The GitHub repository (owner/name) Apogee and the devices’ agents update from. Empty: the one they were built from.', `<input type="text" class="mono" data-repo spellcheck="false" placeholder="${esc(S.managerRepo || 'owner/name')}" value="${esc(st.updateRepo || '')}" style="width:240px">`)}
     </div>
     <div class="card"><h3>About</h3>
       <dl class="kv about"></dl>
       <div class="row" style="margin-top:12px"><button class="btn" data-reset>Reset these settings</button><span class="muted small">Devices, pairings and descriptions are kept.</span></div>
     </div>
   </div>`;
+  $('[data-app-check]', el).onclick = checkAppUpdate;
+  $('[data-app-older]', el).onclick = olderVersionsDialog;
+  renderAppUpdate($('.app-upd', el));
   const repo = $('[data-repo]', el);
   repo.onchange = () => {
     const v = repo.value.trim();
@@ -1743,9 +1753,12 @@ async function main() {
   try {
     const me = await invoke('manager_info');
     S.managerRepo = me.repo || '';
+    S.version = me.version;
+    S.oldest = me.oldest;
     $('#manager-id').textContent = `Manager ${me.short_fp.slice(0, 9)}`;
     $('#manager-id').title = `This manager's ID: ${me.short_fp}. The device lists it in "satellite-agent status" once paired.`;
   } catch (_) {}
+  await appUpdateNews();
   await T.event.listen('device-event', (e) => onDeviceEvent(e.payload));
   await T.event.listen('stream-closed', (e) => onStreamClosed(e.payload));
   await T.event.listen('devices-changed', () => refreshDevices());

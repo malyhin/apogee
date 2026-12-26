@@ -955,6 +955,129 @@ function verGt(a, b) {
   return false;
 }
 
+/* ---------------- updates of the app itself (its Settings → Updates) ---------------- */
+/**
+ * { checking, rel: the newest release, get: the release being downloaded, frac: how much of it is, ready: the version
+ * that's downloaded, err }
+ */
+S.appUpd = {};
+/** Whether a release has an Apogee.exe that installs from here. */
+const hasSignedApp = (rel) => ['Apogee.exe', 'Apogee.exe.sig'].every((n) => rel.assets.includes(n));
+
+function renderAppUpdate(box = $('.app-upd')) {
+  if (!box) return;
+  const u = S.appUpd, rel = u.rel;
+  $$('[data-app-check], [data-app-older]', box.closest('.card')).forEach((b) => (b.disabled = !!u.checking || u.frac != null));
+  const p = (cls, text) => `<p class="${cls} small" style="margin:0 0 12px">${text}</p>`;
+  const note = (html) => `<div class="note" style="margin-bottom:12px">${html}</div>`;
+  const notes = (rel?.notes || '').trim();
+  if (u.checking) box.innerHTML = p('muted', 'Asking GitHub…');
+  else if (u.ready) {
+    box.innerHTML = note(`<div><b>Version ${esc(u.ready)} is downloaded, and its signature is good.</b></div>
+      <div class="row" style="margin-top:12px"><button class="btn primary" data-app-restart>Restart now</button><span class="muted small">Installs it.</span></div>`);
+  } else if (u.frac != null) {
+    box.innerHTML = note(`<div>Downloading version ${esc(u.get.latest)}…</div><div class="progress" style="margin-top:8px"><i style="width:${u.frac * 100}%"></i></div>`);
+  } else {
+    box.innerHTML = (u.err ? p('danger-text', esc(u.err)) : '') + (!rel ? '' : !verGt(rel.latest, S.version) ? note(`Up to date: ${esc(S.version)} is the newest release${rel.latest && rel.latest !== S.version ? ` (${esc(rel.latest)} is on GitHub)` : ''}.`)
+      : note(`<div><b>Version ${esc(rel.latest)} is out.</b> <span class="muted">This is ${esc(S.version)}.</span></div>
+        ${notes ? `<pre class="au-notes">${esc(notes.slice(0, 1500))}${notes.length > 1500 ? '\n…' : ''}</pre>` : ''}
+        ${hasSignedApp(rel) ? `<div class="row" style="margin-top:12px"><button class="btn primary" data-app-get>Update and restart</button></div>
+          <p class="muted small" style="margin:8px 0 0">Only a build signed with the release key installs. If the new version doesn’t open, this one comes back by itself. Game servers keep running; devices ask for their password again.</p>`
+          : '<p class="small" style="margin:8px 0 0">The release has no signed Apogee.exe, so it can’t be installed from here: download it from the release’s page.</p>'}
+        ${rel.url ? `<div class="muted small" style="margin-top:8px">${esc(rel.url)}</div>` : ''}`));
+  }
+  const get = $('[data-app-get]', box), go = $('[data-app-restart]', box);
+  if (get) get.onclick = () => downloadAppVersion(rel);
+  if (go) go.onclick = restartForUpdate;
+}
+
+const releaseRepo = () => (S.settings.updateRepo || '').trim() || S.managerRepo || '';
+
+async function checkAppUpdate() {
+  S.appUpd = { checking: true };
+  renderAppUpdate();
+  try { S.appUpd = { rel: await invoke('latest_release', { repo: releaseRepo() }) }; } catch (e) { S.appUpd = { err: `Couldn’t check: ${e}` }; }
+  renderAppUpdate();
+}
+
+/** Downloads a release of the app (`back`: an earlier one) and restarts into it. */
+async function downloadAppVersion(get, back = false) {
+  const u = S.appUpd;
+  const job = `app-${Date.now()}`;
+  Object.assign(u, { get, frac: 0, ready: null, err: null });
+  renderAppUpdate();
+  const un = await T.event.listen('fetch-progress', ({ payload: p }) => {
+    if (p.job !== job || !p.total) return;
+    u.frac = p.done / p.total;
+    const bar = $('.app-upd .progress > i');
+    if (bar) bar.style.width = `${u.frac * 100}%`;
+  });
+  try { u.ready = await invoke('app_update_download', { repo: releaseRepo(), tag: get.tag, back, job }); } catch (e) { u.err = `Version ${get.latest} wasn’t installed: ${e}`; }
+  un();
+  u.frac = null;
+  renderAppUpdate();
+  if (!u.ready) { if (S.page !== 'settings') toast(u.err, true); return; }
+  // gone on to something else meanwhile: nothing closes under the user's hands
+  if (S.page === 'settings') restartForUpdate();
+  else toastAction(`Apogee ${u.ready} is ready to install`, 'Restart now', restartForUpdate);
+}
+
+/** The earlier releases that can be gone back to, to choose one. */
+async function olderVersionsDialog() {
+  const m = modal(`<h2>Go back to an earlier version</h2><div class="ov-body"><p class="muted">Asking GitHub…</p></div><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" data-y disabled>Go back and restart</button></div>`);
+  $('[data-x]', m.el).onclick = m.close;
+  const body = $('.ov-body', m.el);
+  let list;
+  try {
+    list = (await invoke('list_releases', { repo: releaseRepo() })).filter((r) => verGt(S.version, r.latest) && !verGt(S.oldest, r.latest) && hasSignedApp(r)).sort((a, b) => (verGt(b.latest, a.latest) ? 1 : -1));
+  } catch (e) { body.innerHTML = `<p class="danger-text">Couldn’t list the releases: ${esc(String(e))}</p>`; return; }
+  if (!list.length) { body.innerHTML = `<p class="muted">There’s no earlier version to go back to. This is ${esc(S.version)}, and ${esc(S.oldest)} is the oldest possible.</p>`; return; }
+  body.innerHTML = `<p class="muted" style="margin-top:0">This is ${esc(S.version)}. Your devices, settings and themes stay. The agents on your devices keep their version.</p>
+    <label class="field">Version</label>
+    <select class="ov-pick">${list.map((r, i) => `<option value="${i}">${esc(r.latest)}${r.published ? ` · ${new Date(r.published).toLocaleDateString()}` : ''}</option>`).join('')}</select>
+    <pre class="au-notes"></pre>`;
+  const pick = $('.ov-pick', body), notes = $('.au-notes', body);
+  pick.onchange = () => { const t = (list[pick.value].notes || '').trim(); notes.textContent = t.length > 1500 ? `${t.slice(0, 1500)}\n…` : t; notes.hidden = !t; };
+  pick.onchange();
+  const go = $('[data-y]', m.el);
+  go.disabled = false;
+  go.onclick = () => { m.close(); downloadAppVersion(list[pick.value], true); };
+}
+
+/** What a restart of the app would lose or cut off. */
+function restartLosses() {
+  const g = guardActive();
+  return [
+    ...Object.keys(S.conn).flatMap((fp) => unsavedEditors(fp).map((ed) => `${ed.name} (not saved)`)),
+    ...(g ? [`${g.what} (not saved)`] : []),
+    ...(TE ? ['the theme you’re editing'] : []),
+    ...Object.values(S.tasks || {}).filter((t) => t.state === 'running').map((t) => `Installing ${t.name}`),
+    ...Object.values(S.activity).map((a) => a.label),
+  ];
+}
+
+async function restartForUpdate() {
+  const lost = restartLosses();
+  if (lost.length && (await choose('Restart now?', `Restarting Apogee loses or cuts off: ${lost.join('; ')}.`, [['x', 'Not now'], ['go', 'Restart anyway', true]])) !== 'go') return;
+  await saveSettingsNow();
+  try { await invoke('app_update_restart'); } catch (e) {
+    S.appUpd = { rel: S.appUpd.rel, err: `Version ${S.appUpd.ready} wasn’t installed: ${e}` };
+    renderAppUpdate();
+    if (S.page !== 'settings') toast(S.appUpd.err, true);
+  }
+}
+
+/** At start: says how the change of version went that this start is part of. (The other version waits for this call.) */
+async function appUpdateNews() {
+  let n = null;
+  try { n = await invoke('window_up'); } catch (_) {}
+  if (n?.updated_from) toast(verGt(n.updated_from, S.version) ? `Apogee went back from ${n.updated_from} to ${S.version}` : `Apogee was updated from ${n.updated_from} to ${S.version}`);
+  if (n?.failed) {
+    S.appUpd = { err: `The other version didn’t start (${n.failed}), so this is ${S.version} again.` };
+    toast(S.appUpd.err, true);
+  }
+}
+
 /** Installs a release on the device: downloaded by the device, or by this PC and sent. Then reconnects. */
 async function agentUpdate(fp, r, fromPc) {
   const c = S.conn[fp];
