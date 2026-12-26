@@ -255,6 +255,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -810,7 +816,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "satellite-agent"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -839,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "satellite-cli"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -852,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "satellite-core"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -869,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "satellite-proto"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -935,6 +941,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

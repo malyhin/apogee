@@ -15,9 +15,11 @@ mod history;
 mod instances;
 mod limits;
 mod logs;
+mod mods;
 mod net;
 mod peer;
 mod players;
+mod plugins;
 mod pty;
 mod rcon;
 mod reach;
@@ -70,7 +72,7 @@ impl Agent {
 }
 
 /// What this agent can do (AgentInfo.features): a manager offers only these.
-const FEATURES: [&str; 14] = ["limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start"];
+const FEATURES: [&str; 15] = ["limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start", "mods"];
 
 fn os_name() -> String {
     std::fs::read_to_string("/etc/os-release")

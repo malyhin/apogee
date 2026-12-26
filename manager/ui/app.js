@@ -128,6 +128,7 @@ function applyTheme(pref) {
   try { localStorage.setItem('theme', t); } catch (_) {}
   for (const c of Object.values(S.conn)) for (const x of allTerms(c)) x.term.options.theme = termTheme();
   if (typeof defineMonacoThemes === 'function') defineMonacoThemes();
+  if (typeof refreshThemeBoxes === 'function') refreshThemeBoxes();
 }
 darkQuery.addEventListener('change', () => { if (S.settings.theme === 'system') applyTheme('system'); });
 function termTheme() {
@@ -568,13 +569,14 @@ function buildDevice(fp) {
   const full = i.mode === 'full';
   root.innerHTML = `
     <div class="topbar">
-      <h1 class="crumb"><button class="crumb-dev">${esc(i.name)}</button><span class="crumb-inst" hidden><span class="crumb-sep">/</span><span class="crumb-name"></span></span></h1>
-      <span class="dev-desc muted" hidden></span>
-      <span class="scope-meta row" style="gap:12px"></span>
-      <span class="spacer"></span>
+      <div class="scope">
+        <h1 class="scope-title"><button class="crumb-dev" title="${esc(i.name)}">${esc(i.name)}</button><span class="crumb-inst" hidden><span class="crumb-sep">/</span><span class="crumb-name"></span></span></h1>
+        <span class="dev-desc muted" hidden></span>
+        <span class="scope-meta row" style="gap:12px"></span>
+      </div>
       <button class="ghost small" data-act="disconnect">Disconnect</button>
     </div>
-    <div class="tabs"></div>
+    <div class="tabs"><div class="tab-row"></div></div>
     <div class="view" data-view="overview"><div class="scroll"><div class="insts"></div><div class="ov"></div></div></div>
     <div class="view" data-view="ioverview"><div class="scroll"><div class="iov"></div><div class="imaint"></div></div></div>
     ${manageViewsHtml()}
@@ -622,10 +624,10 @@ function renderScope(fp) {
   const full = i.mode === 'full';
   $('.crumb-inst', c.root).hidden = !x;
   $('.crumb-dev', c.root).classList.toggle('link', !!x);
-  if (x) $('.crumb-name', c.root).textContent = x.name;
+  if (x) $('.crumb-name', c.root).textContent = $('.crumb-name', c.root).title = x.name;
   const meta = $('.scope-meta', c.root);
   meta.innerHTML = x
-    ? `<span class="mono small muted" title="Identity: also the name of its folder">${esc(x.id)}</span><span class="pill">${esc(gameLabel(x.game))}</span><span class="muted small"><span class="dot ${instState(c, x.id)}" style="display:inline-block;margin-right:6px"></span>${stateLabel[instState(c, x.id)]}</span>`
+    ? `<span class="mono small muted" title="Identity: also the name of its folder">${esc(x.id)}</span><span class="pill">${esc(gameLabel(x.game))}</span>${x.game === 'rust' && has(c, 'game_update') ? `<span class="pill" title="The branch on Steam it gets the game from">${esc(x.branch || 'public')}</span>` : ''}<span class="muted small"><span class="dot ${instState(c, x.id)}" style="display:inline-block;margin-right:6px"></span>${stateLabel[instState(c, x.id)]}</span>`
     : `<span class="pill ${full ? 'full' : ''}">${full ? 'Full system' : 'Server only'}</span><span class="muted small">${esc(i.os)} · ${esc(i.arch)}</span>`;
   renderHeaderDesc(fp);
   const unseen = !x && has(c, 'alerts') ? unseenAlerts(fp) : 0;
@@ -633,7 +635,7 @@ function renderScope(fp) {
     ? [['ioverview', 'Overview'], ['console', 'Console'], ...manageInstanceTabs(c, x), ['files', 'Files'], ['isettings', 'Settings']]
     : [['overview', 'Overview'], ['terminal', 'System terminal'], ['files', 'Files'], ...(has(c, 'alerts') ? [['alerts', `Alerts${unseen ? ` <span class="tab-n">${unseen > 99 ? '99+' : unseen}</span>` : ''}`]] : []), ['settings', 'Settings']];
   if (!tabs.some(([k]) => k === c.tab)) c.tab = tabs[0][0];
-  $('.tabs', c.root).innerHTML = tabs.map(([k, l]) => `<button class="tab ${k === c.tab ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('');
+  $('.tab-row', c.root).innerHTML = tabs.map(([k, l]) => `<button class="tab ${k === c.tab ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('');
   $$('.tab', c.root).forEach((t) => (t.onclick = () => goTab(fp, t.dataset.tab)));
 }
 
@@ -654,6 +656,9 @@ function showTab(fp, tab) {
   const was = c.tab;
   c.tab = tab;
   $$('.tab', c.root).forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+  // where the tabs don't all fit, the open one is brought to the middle, with its neighbours in reach
+  const row = $('.tab-row', c.root), on = $('.tab.active', row);
+  if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
   $$('.view', c.root).forEach((v) => v.classList.toggle('active', v.dataset.view === tab));
   if (tab === 'console') showConsole(fp, c.inst);
   if (tab === 'terminal' && c.info.mode === 'full' && !c.shells.length && !c.shellsTouched) openShell(fp);
@@ -1234,7 +1239,7 @@ function wizard(fp) {
         if (inst) inst.onclick = () => installPackage(fp, w, el, render);
       } else if (w.kind === 'steam') {
         f.innerHTML = `<div class="card">
-          ${w.installed ? `<p style="margin:0"><b>Installed</b> in <span class="mono small">${esc(w.installed.dir)}</span>. Change its port, name, size and seed in server.env (Settings, after setup).</p>`
+          ${w.installed ? `<p style="margin:0"><b>Installed</b> in <span class="mono small">${esc(w.installed.dir)}</span>. After setup, its Settings have its ports, and its name, size and seed (in server.env).</p>`
             : `<div class="form2"><div><label class="field" style="margin-top:0">The server runs as</label><select class="w-user">${users(w.runAs)}</select></div><div><label class="field" style="margin-top:0">Install into</label><input type="text" class="w-sdir" value="${esc(w.dir)}"></div></div>
             <p class="muted small">Needs about 15 GB free and a while to download. SteamCMD goes into that user's home (~/steamcmd). The device needs internet access.</p>
             <div class="install-progress" hidden><div class="progress"><i></i></div><div class="muted small install-line"></div></div>
@@ -1765,16 +1770,16 @@ async function main() {
   await T.event.listen('upload-progress', (e) => S.conn[e.payload.fp]?.uploads[e.payload.upload]?.(e.payload));
   // files dropped on the window (Tauri gives their paths): the setup wizard takes a package this way
   const dropTarget = () => { const c = S.conn[S.selected]; return c?.wiz?.step === 2 && c.wiz.kind === 'install' && !c.wiz.installed ? c.wiz : null; };
-  // ...and the Files tab uploads whatever is dropped on it, into the folder under the pointer
+  // ...and the Files tab uploads whatever is dropped on it, into the folder under the pointer; the Mods tab takes plugins
   await T.event.listen('tauri://drag-drop', (e) => {
     const w = dropTarget();
     $('[data-drop]')?.classList.remove('over');
     if (w && e.payload?.paths?.[0]) return w.onDrop(e.payload.paths[0]);
-    filesDrop(e.payload?.paths, e.payload?.position);
+    if (!modsDrop(e.payload?.paths)) filesDrop(e.payload?.paths, e.payload?.position);
   });
-  await T.event.listen('tauri://drag-enter', (e) => { if (dropTarget()) $('[data-drop]')?.classList.add('over'); else filesDragOver(e.payload?.position); });
-  await T.event.listen('tauri://drag-over', (e) => { if (!dropTarget()) filesDragOver(e.payload?.position); });
-  await T.event.listen('tauri://drag-leave', () => { $('[data-drop]')?.classList.remove('over'); filesDragLeave(); });
+  await T.event.listen('tauri://drag-enter', (e) => { if (dropTarget()) $('[data-drop]')?.classList.add('over'); else if (!modsDragOver()) filesDragOver(e.payload?.position); });
+  await T.event.listen('tauri://drag-over', (e) => { if (!dropTarget() && !modsDragOver()) filesDragOver(e.payload?.position); });
+  await T.event.listen('tauri://drag-leave', () => { $('[data-drop]')?.classList.remove('over'); filesDragLeave(); modsDragLeave(); });
   await refreshDevices();
   if (S.settings.startPage === 'last' && knownDevice(S.settings.lastDevice)) select(S.settings.lastDevice);
   else renderMain();

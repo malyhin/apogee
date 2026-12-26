@@ -57,8 +57,8 @@ pub fn ready_line(game: &str) -> Option<String> {
     is_rust(game).then(|| "Server startup complete".to_string())
 }
 
-/// Arguments added after the instance's command. Rust takes the last value of a setting, and both start.sh
-/// scripts (Ferrite's and the agent's own) pass their arguments on last, so these win over server.env.
+/// Arguments added after the instance's command: its ports. Rust takes the first value of a setting that's given
+/// twice, so nothing before them may give another one: see `own_args` and `setup::use_instance_ports`.
 pub fn extra_args(spec: &InstanceSpec) -> Vec<String> {
     let mut a = vec![];
     if is_rust(&spec.game) {
@@ -70,6 +70,22 @@ pub fn extra_args(spec: &InstanceSpec) -> Vec<String> {
         }
     }
     a
+}
+
+/// The command's own arguments, without the settings that `extra` gives (and their values).
+pub fn own_args(args: &[String], extra: &[String]) -> Vec<String> {
+    // "-1" is a value; "-batchmode" and "+server.port" are the next argument
+    let is_value = |a: &String| !a.starts_with('+') && !a.strip_prefix('-').is_some_and(|r| r.starts_with(char::is_alphabetic));
+    let mut own = vec![];
+    let mut rest = args.iter().peekable();
+    while let Some(a) = rest.next() {
+        if extra.iter().step_by(2).any(|name| name.eq_ignore_ascii_case(a)) {
+            let _ = rest.next_if(|v| is_value(v));
+        } else {
+            own.push(a.clone());
+        }
+    }
+    own
 }
 
 /// Every instance's ports are also in its environment: SATELLITE_PORT_GAME=28015 and so on.
@@ -116,6 +132,14 @@ mod tests {
         s.game = CUSTOM.into();
         assert!(extra_args(&s).is_empty());
         assert_eq!(port_env(&s)[0], ("SATELLITE_PORT_GAME".to_string(), "28015".to_string()));
+    }
+
+    #[test]
+    fn the_command_cant_give_other_ports() {
+        let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let extra = v("+server.port 28115 +server.queryport 28117 +app.port 28182");
+        assert_eq!(own_args(&v("-batchmode +server.port 28015 +server.seed 5 +App.Port -1 +server.queryport -nographics"), &extra), v("-batchmode +server.seed 5 -nographics"));
+        assert_eq!(own_args(&v("+server.port 28015"), &[]), v("+server.port 28015"));
     }
 
     #[test]

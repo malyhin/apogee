@@ -10,6 +10,7 @@ manager" below); Satellite is its agent on each device. For the short version, s
 - [The Windows manager](#the-windows-manager)
 - [Adding and setting up a device](#adding-and-setting-up-a-device)
 - [Using it](#using-it)
+- [Mods: Carbon and plugins](#mods-carbon-and-plugins)
 - [Files and the editor](#files-and-the-editor)
 - [App settings](#app-settings)
 - [Custom themes](#custom-themes)
@@ -132,7 +133,7 @@ The logo in the sidebar is the SVG in `manager/ui/index.html`.
    3. *Game server:* the choices follow the device's processor.
       - **Install Rust from Steam** (x86-64): the device downloads the official Linux server with SteamCMD
         (about 10 GB; SteamCMD goes into the server user's `~/steamcmd`, and on Debian/Ubuntu the agent installs
-        the 32-bit runtime it needs, `lib32gcc-s1`). The folder gets a `start.sh` and a `server.env` (port, name,
+        the 32-bit runtime it needs, `lib32gcc-s1`). The folder gets a `start.sh` and a `server.env` (name,
         players, map size, seed).
       - **Rust already on the device** (x86-64): a folder with `RustDedicated`; it gets a `start.sh` and
         `server.env` if it has none.
@@ -204,8 +205,11 @@ install (the device may still finish it; add the folder as an instance afterward
 by default). You type them yourself; **Pick free ports** asks the device for a set that no instance has and
 nothing on the device is using right now (Rust's step by 100: 28115, 28215, …). The window warns when two
 instances share a port, and the device refuses to start an instance while another running one uses its ports,
-or while anything else on the device holds them. Satellite passes the ports to Rust on its command line (after
-`server.env`'s values, so they win); another program gets them as `SATELLITE_PORT_GAME` and so on.
+or while anything else on the device holds them. Rust starts with these, whatever `server.env` says; its
+`SERVER_PORT` only counts when you run `start.sh` by hand. Any program also gets them as `SATELLITE_PORT_GAME` and
+so on. (Up to 1.0.2 a Rust server used the game and query ports from `server.env` instead. A `start.sh` from then is
+corrected at the next start, and the console says so: check that the ports in Settings are the ones you want. If you
+wrote `start.sh` yourself with a port in it, the console tells you what to put there.)
 
 **Copy** (instance settings) makes a full copy on the same device: the whole folder, map and saves included, as a
 new instance with its own name, folder and ports. It has to be stopped first.
@@ -257,7 +261,7 @@ every hour. Deleting an instance deletes its logs. Days are the device's own (it
 ## Looking after servers
 
 The device does all of this on its own (schedules and alerts run whether the manager is open or not); the manager
-shows it. Each instance has **Players**, **Backups** and **Schedules** tabs, and its Overview has **Game
+shows it. Each instance has **Players**, **Backups** and **Schedules** tabs (and [**Mods**](#mods-carbon-and-plugins)), and its Overview has **Game
 version**, **Wipe** and **Can players reach it?**. Each device has an **Alerts** tab, and its Settings have
 **Agent updates** and **Diagnostics**. Long jobs (backups, restores, updates, wipes) show in Activity at the bottom
 of the sidebar and on the instance's own pages. The requests behind them: [AGENT-API.md](AGENT-API.md) (also
@@ -290,6 +294,42 @@ says to reinstall the agent once.
 - **Players** over RCON: who's online, kick, ban and unban, owners and moderators, any command, and the
   chat as it happens (to read).
 - **Diagnostics:** one file for a bug report, secrets left out.
+
+## Mods: Carbon and plugins
+
+Rust servers on x86-64 have a **Mods** tab. (Not Rust (Ferrite) on ARM, and Oxide isn't installed by Apogee.) An
+agent from before this doesn't have it: update the agent.
+
+- **Carbon** ([carbonmod.gg](https://carbonmod.gg)) is a free modding framework, made by the Carbon community; it
+  also runs most plugins made for Oxide. **Install Carbon** has the device download the build for the server's
+  branch from Carbon's GitHub releases and check it (SHA-256). It adds a `carbon` folder and three files beside
+  the server and changes none of the game's own. A running server is stopped for it and started again; the
+  download is finished before that, and a backup is taken first unless you say no.
+- **Updating:** Carbon updates itself each time the server starts, so after a game update a restart is usually
+  enough. **Update** (or **Reinstall**) replaces Carbon's own files and keeps the plugins, their data and all
+  settings.
+- **Start the server with Carbon** off starts the plain game, with everything left in place: the quick way to see
+  whether a problem comes from the mods. **Remove** moves Carbon to the trash, with the plugins only if you ask.
+- **If the server runs without it,** the tab says so. Its log (`carbon/logs/Carbon.Preloader.log`) says why;
+  after a game update it's usually that Carbon has no new build yet.
+
+**Plugins.** Get `.cs` files from the sites you trust and drop them anywhere on the tab, or use **Add plugins**.
+There's no download manager. A running server loads them at once, without a restart.
+- A file is named after the plugin inside it, so `Kits (1).cs` replaces `Kits.cs`. A saved web page, an archive
+  or a .dll is refused, and you're told why.
+- The list shows each plugin's version and author, whether it runs, the compiler's errors if it doesn't, and
+  marks plugins that take more than 2% of the server's time as slow.
+- The switch turns a plugin off (its file waits in `carbon/plugins/backups`). **Settings** opens its file
+  (`carbon/configs/<Name>.json`, there once it has run) in the editor; after saving, **Reload** makes it count.
+- **⋯** has the source, the way back to the version before (the last three are kept in `carbon/old-plugins`) and
+  **Remove**, with Undo. A removed plugin's settings and data stay.
+- A plugin is a program: it can do on the device whatever the server's user can. Only add ones you trust.
+
+**Carbon's settings** are the ones in `carbon/config.json` you're likely to want; **Edit the file** has the rest. A
+running server takes most of them right away; the others say they count from the next start. **List as modded** is on
+by default: Facepunch asks it of servers whose plugins change the game. Carbon's own RCON switch isn't
+offered, because without RCON Apogee can't see the players or the plugins. Permissions and groups are set with
+Carbon's console commands (`c.grant`, `c.group`…) for now.
 
 ## Agent updates
 
@@ -344,8 +384,9 @@ They're kept in `settings.json` next to the paired devices.
 
 ## Custom themes
 
-Under **Settings → Custom theme**: presets (Midnight, Moss, Graphite, Ember) or your own. **New theme** (or
-**Edit**) opens an editor beside the window, so every change shows as you make it:
+Under **Settings → Custom theme**: presets (Midnight, Moss, Graphite, Ember, and Green Forest in three variants)
+or your own, each shown as a small preview. **New theme** (or **Edit**) opens an editor beside the window, so every
+change shows as you make it:
 
 - **Colours and type:** accent, text, backgrounds, lines, the status colours, and any installed font for text,
   titles and code.
@@ -355,6 +396,7 @@ Under **Settings → Custom theme**: presets (Midnight, Moss, Graphite, Ember) o
   frame shaped like that part and zooming. A tint over a picture keeps text readable. Text, border colour and
   corner roundness too. **Pick a part** lets you click anything in the window to edit it.
 - **CSS:** anything else, in the same editor as files; it applies after the rest.
+- **Preview:** how the theme looks in the list: its background, and the name's colour, font and box.
 
 Themes are saved in `themes/` next to the paired devices (pictures are shrunk and stored inside the theme).
 **Export** writes a `.apogee-theme.json` to share; **Import** reads those (and `.satellite-theme.json` from before
@@ -406,11 +448,13 @@ cargo build --release -p satellite-cli   # a command-line manager, for tests and
 - `discover`
 
 `manager/test/mock.js` is a stand-in backend (with a small in-memory file system) for looking at the UI in a plain
-browser: serve `manager/` with any static server and open a page that loads it before `app.js`.
+browser: serve `manager/` with any static server and open a page that loads it before `app.js`. Its options (an x86-64
+device, one with Carbon on it) are `window` variables, described in the file.
 
 ## Next
 
 - **Backups elsewhere:** to another device, a folder on the PC, or Google Drive, OneDrive or Dropbox.
 - **Rust (Ferrite) updates** from a new package, keeping saves.
+- **Mods:** permissions and groups, Oxide, and Carbon on ARM.
 - **More games**, as game types next to Rust.
 - **Web version:** the same UI served on your local network by a small server, built on `shared/core`.

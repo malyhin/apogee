@@ -107,10 +107,15 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .pill { font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 6px; background: transparent; border: 1px solid var(--border-strong); color: var(--muted); white-space: nowrap; }
 .pill.full { color: var(--text); }
 .spacer { flex: 1; }
-.tabs { display: flex; gap: 4px; padding: 8px 24px 0; border-bottom: 1px solid var(--border); }
-.tab { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 500; transition: color .15s var(--ease); }
+.tabs { padding: 8px 24px 0; border-bottom: 1px solid var(--border); }
+/* one row that scrolls where the tabs don't all fit */
+.tab-row { display: flex; gap: 4px; margin-bottom: -1px; overflow: auto hidden; }
+.tab-row::-webkit-scrollbar { height: 6px; }
+.tab-row::-webkit-scrollbar-thumb { border-width: 1px; }
+.tab { flex: none; white-space: nowrap; border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; font-weight: 500; transition: color .15s var(--ease); }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab:focus-visible { outline-offset: -2px; }
 .tab[disabled] { opacity: .45; cursor: default; }
 .view { flex: 1; min-height: 0; display: none; }
 .view.active { display: flex; flex-direction: column; }
@@ -357,6 +362,31 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .transfer .t-label { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .transfer .t-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* ---------- choosing a theme: a small window for each, drawn from the theme (themeBox in themes.js) ---------- */
+.th-label { font-size: 12px; color: var(--muted); margin: 16px 0 8px; }
+.th-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
+.th-pick[inert] { opacity: .5; }
+.th-tile { position: relative; display: block; border-radius: 12px; cursor: pointer; }
+.th-tile input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.th-box { position: relative; display: block; aspect-ratio: 16 / 10; border: 1px solid; border-radius: 10px; overflow: hidden; text-align: left; }
+.th-tile .th-box { transition: transform .15s var(--ease); }
+.th-tile:hover .th-box { transform: translateY(-2px); }
+.th-tile:has(input:checked) .th-box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.th-tile:has(input:focus-visible) .th-box { outline: 2px solid var(--text); outline-offset: 2px; }
+.th-tile:has(input:checked)::after { content: "✓"; position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; pointer-events: none; }
+.th-side { position: absolute; inset: 0 auto 0 0; width: 24%; padding: 10px 8px; border-right: 1px solid; display: flex; flex-direction: column; gap: 6px; }
+.th-side i { height: 4px; border-radius: 2px; opacity: .55; }
+.th-side i:nth-child(2) { width: 75%; }
+.th-side i:nth-child(3) { width: 55%; }
+.th-name { position: absolute; left: calc(24% + 8px); right: 8px; bottom: 8px; padding: 8px 10px; border: 1px solid; border-radius: 7px; }
+.th-name b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; line-height: 1.3; font-weight: 600; }
+.th-name i { display: block; width: 28px; height: 5px; margin-top: 7px; border-radius: 3px; }
+.th-box.name-only .th-side { display: none; }
+.th-box.name-only .th-name { left: 14px; right: 14px; top: 50%; bottom: auto; transform: translateY(-50%); text-align: center; }
+.th-box.name-only .th-name i { margin-left: auto; margin-right: auto; }
+/* in the editor it stays in view above its settings */
+.tp-preview { position: sticky; top: -16px; z-index: 2; margin: -16px -16px 12px; padding: 16px 56px; background: var(--sidebar); border-bottom: 1px solid var(--border); }
+
 /* ---------- custom theme editor: a panel beside the app, so changes show as they're made ---------- */
 #app.theming { grid-template-columns: var(--side-w, 264px) minmax(0, 1fr) 360px; }
 #theme-panel { border-left: 1px solid var(--border); background: var(--sidebar); display: flex; flex-direction: column; min-height: 0; }
@@ -410,13 +440,15 @@ input[type=range] { accent-color: var(--text); }
 .inst-item.active { background: var(--panel); color: var(--text); box-shadow: var(--shadow), inset 0 0 0 1px var(--border); }
 .inst-item .dot { width: 6px; height: 6px; }
 .inst-item .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crumb { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.crumb button { font: inherit; color: inherit; border: 0; background: transparent; padding: 0; cursor: default; }
-.crumb button.link { color: var(--muted); cursor: pointer; }
-.crumb button.link:hover { color: var(--text); }
+/* the top bar: what doesn't fit beside the title goes below it, and only then are the names cut short */
+.scope { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-left: 6px; }
+.scope-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 4px 6px 4px 0; color: var(--muted); }
+.scope-title button { font: inherit; color: inherit; border: 0; background: transparent; padding: 0; cursor: default; }
+.scope-title button.link { color: var(--muted); cursor: pointer; }
+.scope-title button.link:hover { color: var(--text); }
 .crumb-inst { display: inline-flex; align-items: baseline; gap: 10px; min-width: 0; }
 .crumb-sep { color: var(--faint); }
-.crumb-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumb-dev, .crumb-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inst-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 .inst-card { cursor: pointer; transition: border-color .15s var(--ease); }
 .inst-card:hover, .inst-card:focus-visible { border-color: var(--border-strong); outline: none; }
@@ -538,6 +570,9 @@ input.num:focus, input.s-time:focus, .w-seed:focus { border-color: var(--accent)
 .option.preset { text-align: left; }
 .pl-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 1000px) { .pl-grid { grid-template-columns: 1fr; } }
+/* long names wrap; where the table still doesn't fit, it scrolls inside its card */
+.pl-list { overflow-x: auto; }
+.pl-list td b { overflow-wrap: anywhere; }
 .chat-card { display: flex; flex-direction: column; }
 .chat-log { height: min(560px, 60vh); overflow-y: auto; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .chat-msg { padding: 2px 0; word-break: break-word; }
@@ -556,3 +591,21 @@ button.mp-use { background: none; border: 0; padding: 0; color: var(--accent); c
 @media (prefers-reduced-motion: reduce) { .save-bar { transition: none; } }
 /* messages sit above an open save bar */
 body:has(.view.active > .save-bar.show) #toast { bottom: 100px; }
+
+/* the Mods tab: Carbon, its plugins and its settings */
+[data-view=mods] { position: relative; }
+[data-view=mods] .fm-drop { inset: 12px; }
+.plugs { margin-top: 12px; font-size: 13px; }
+.plug { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--border); }
+.plug:first-child { border-top: 0; }
+.plug-about { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.plug-state { flex: none; width: 124px; white-space: nowrap; }
+.plug-acts { flex: none; width: 214px; margin-left: auto; text-align: right; white-space: nowrap; }
+.plug-acts .switch { margin-left: 8px; vertical-align: middle; }
+.plug-err { margin-top: 4px; }
+.plug-empty { margin-top: 12px; padding: 28px 16px; text-align: center; border: 1px dashed var(--border-strong); border-radius: 10px; font-size: 13px; }
+.mod-group { margin-top: 16px; }
+.mod-group .mod-group-t { font-weight: 500; }
+.mod-group-t + .set-row { border-top: 0; }
+.mod-group .set-ctl input.num { width: 110px; }
+.pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }

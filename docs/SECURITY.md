@@ -78,6 +78,21 @@ It does not protect against someone with root on the device itself, or with cont
   - downloads are files only, sent in pieces with a SHA-256 the manager checks; every download, upload, rename,
     move, copy, unpack and deletion is in the audit log.
 
+## Mods
+
+- **Plugins are programs.** Carbon and its plugins run inside the game server, as the server's user, with everything
+  that user can reach: the server's folder, its RCON password, the network. Never root, and in full mode not the
+  rest of the device beyond that user's rights; but in server-only mode the agent runs as the same user, so a
+  hostile plugin could read the agent's own files too. Only add plugins you trust.
+- **Carbon isn't signed.** The device downloads it over HTTPS from Carbon's GitHub releases and checks the SHA-256
+  GitHub gives for it. That catches a broken download, not a release someone else put there. Once installed, Carbon
+  updates itself from its own servers when the server starts, unless that's switched off in its settings; Apogee doesn't
+  check those updates.
+- **What the agent accepts:** the archive's entries are checked before anything is unpacked (only Carbon's own
+  names, no links, no absolute paths or `..`). Files are written as the server's user, also when the agent runs as
+  root, so a link planted in the server's folder can't lead a write elsewhere. Plugin names can't contain a path.
+- Installing, removing, plugin changes and settings are in the audit log.
+
 ## Transfers between devices
 
 Copying or moving an instance to another device goes straight from one agent to the other; the manager only
@@ -128,11 +143,14 @@ key, and a manager can only start a transfer between devices it's logged in to.
 
 The app connects to your devices, and to GitHub when you check for or install an update.
 
-The agent connects out only for these, each when asked or set up: GitHub (agent updates), Steam's CDN and
+The agent connects out only for these, each when asked or set up: GitHub (agent updates, Carbon), Steam's CDN and
 SteamCMD (installing and updating the game), `api.ipify.org` or `icanhazip.com` and Steam's web API
 (reachability), and the webhook addresses in the alert settings. Webhook addresses are secrets (anyone with one
 can post to that channel): the manager only ever sees them shortened. Alerts carry the device's and instances'
 names and the message, nothing else.
+
+A server with Carbon also connects by itself: to Carbon's servers and GitHub for its updates, and to send usage statistics
+(they can be switched off in the Mods tab). Plugins connect wherever they like.
 
 ## RCON commands and players
 

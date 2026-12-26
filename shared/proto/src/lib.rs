@@ -246,6 +246,30 @@ pub enum Op {
     Rcon { instance: String, command: String },
     /// The last chat messages (live ones come as Event::Chat).
     ChatHistory { instance: String },
+    // ---- mods: Carbon on the official Rust server (x86-64), and its plugins ----
+    /// Whether Carbon is installed, its version, and whether the running server loaded it.
+    ModsStatus { instance: String },
+    /// Carbon's newest build for the instance's branch.
+    ModsCheck { instance: String },
+    /// Installs Carbon, or updates or repairs it (plugins, their data and settings stay). A running server is
+    /// stopped for it and started again. A job.
+    ModsInstall { instance: String, #[serde(default)] backup_first: bool },
+    /// Takes Carbon out, into the trash; with `everything`, plugins, their data and settings too. A job.
+    ModsRemove { instance: String, #[serde(default)] everything: bool, #[serde(default)] backup_first: bool },
+    /// Whether the server loads Carbon, from its next start on.
+    ModsEnable { instance: String, on: bool },
+    /// Carbon's settings (carbon/config.json) as they are.
+    ModsSettings { instance: String },
+    /// Changes settings that are there, by their path ("Watchers.ScriptWatchers"), and has a running server take
+    /// them. With `expect_mtime_ms` (from ModsSettings), refuses if the file changed since.
+    SetModsSettings { instance: String, changes: serde_json::Map<String, serde_json::Value>, #[serde(default)] expect_mtime_ms: Option<u64> },
+    /// The plugins: the files, and what the running server says about each.
+    ListPlugins { instance: String },
+    /// Adds the plugins uploaded into `from`, a folder in the instance's .apogee-plugins (removed afterwards).
+    /// A plugin that's there already is replaced, and its old version kept.
+    AddPlugins { instance: String, from: String },
+    /// "reload", "off", "on", "previous" (back to the version before) or "remove" (to the trash).
+    PluginAction { instance: String, file: String, action: String },
     // ---- support ----
     /// Everything useful for a bug report, secrets left out.
     Diagnostics,
@@ -689,6 +713,9 @@ mod tests {
             r#"{"op":"wipe","instance":"a","blueprints":true,"seed":"random"}"#,
             r#"{"op":"set_alert_settings","settings":{"discord_url":"https://x"}}"#,
             r#"{"op":"agent_update_check"}"#,
+            r#"{"op":"mods_install","instance":"a"}"#,
+            r#"{"op":"set_mods_settings","instance":"a","changes":{"Watchers.ScriptWatchers":false}}"#,
+            r#"{"op":"plugin_action","instance":"a","file":"Kits.cs","action":"reload"}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }

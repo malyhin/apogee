@@ -13,6 +13,8 @@ network, pairs with them, and gives you everything in one window.
 - **Looking after Rust servers:** backups and restores, game updates on the branch you choose, wipes (keeping
   the map or choosing another), schedules with in-game warnings, the players and the chat, and a check of
   whether players can reach the server.
+- **Mods for Rust servers** (x86-64): install [Carbon](https://carbonmod.gg) with a click, drop plugins onto the
+  window, switch them on and off, go back to the version before, and change Carbon's settings.
 - **Alerts** to Discord or any webhook, and as Windows notifications: crashes, servers that don't come back,
   failed tasks, a full disk, a hot device.
 - **Limits:** a memory and CPU limit per instance, so one server can't starve the others.
@@ -60,8 +62,9 @@ apogee/
 │   │                           device transfers), limits (cgroups), history and logs (stats
 │   │                           and consoles kept on disk), files and fileops (the file manager),
 │   │                           update (signed self-updates), backups, game (Rust updates, wipes,
-│   │                           maps), steam, schedule, alerts, players, reach, diag, net, events,
-│   │                           setup, stats, rcon, pty, state, config
+│   │                           maps), mods (Carbon and its settings), plugins, steam, schedule,
+│   │                           alerts, players, reach, diag, net, events, setup, stats, rcon,
+│   │                           pty, state, config
 │   ├── cli/                    satellite-cli: a command-line manager for tests and scripts, and
 │   │                           the release signing (keygen, sign, verify)
 │   ├── keys/update.pub         the public half of the release key (agents and the app check
@@ -80,8 +83,10 @@ apogee/
 │   │   ├── history.js          chart ranges, console logs, history settings, limits
 │   │   ├── manage.js           players, backups, schedules, game updates, wipes, reachability,
 │   │   │                       alerts, agent and app updates, and diagnostics
+│   │   ├── mods.js             the Mods tab: Carbon, plugins, Carbon's settings
 │   │   ├── files.js            the Files tab and the editor
 │   │   ├── themes.js           custom themes and their editor
+│   │   ├── themes/             the pictures of the Green Forest themes, and where they're from
 │   │   └── vendor/             xterm.js (terminals) and Monaco (the editor)
 │   └── test/mock.js            a stand-in backend, to try the window in a browser
 ├── shared/                     used by both sides
@@ -107,6 +112,9 @@ apogee/
 Apogee is free software under the [GNU General Public License v3.0](LICENSE) or later: you can use, share and
 change it, and copies or changed versions you share must stay under the same license, with their source.
 xterm.js and the Monaco editor (`manager/ui/vendor`) are MIT-licensed; their licenses are in that folder.
+Carbon (GPL-3.0) isn't a part of Apogee and isn't shipped with it: the device downloads it from its own GitHub
+releases when you install it. Apogee isn't made or endorsed by Facepunch or the Carbon community.
+The forest photos (`manager/ui/themes`) are CC0; [their sources](manager/ui/themes/CREDITS.txt) are listed there.
 
 ## Special thanks
 

@@ -1,43 +1,100 @@
 //! Rust's WebRCON on 127.0.0.1: game figures (`serverinfo`, one request per sample) and any command (players,
-//! bans, chat, saving). The password never leaves the device and the port isn't reachable from the network (the
+//! bans, chat, saving, plugins). The password never leaves the device and the port isn't reachable from the network (the
 //! server listens on 127.0.0.1 only).
 
 use futures_util::{SinkExt, StreamExt};
 use satellite_proto::GameStats;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::{self, Message};
+
+/// A command on its way to a server, and where its reply goes.
+struct Ask {
+    id: i64,
+    text: String,
+    reply: oneshot::Sender<String>,
+}
+
+/// The open connection to each server, by port. Every command goes over the same one: Rust allows 5 connections from
+/// an address, and takes a while to notice that one is gone, so a connection for each command soon gets refused.
+fn lines() -> &'static Mutex<HashMap<u16, mpsc::UnboundedSender<Ask>>> {
+    static L: OnceLock<Mutex<HashMap<u16, mpsc::UnboundedSender<Ask>>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// Hands a command to the server's connection, opening one if there's none (any more).
+fn send(port: u16, password: &str, ask: Ask) {
+    let mut lines = lines().lock().unwrap();
+    let ask = match lines.get(&port) {
+        Some(l) => match l.send(ask) {
+            Ok(()) => return,
+            Err(back) => back.0,
+        },
+        None => ask,
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let _ = tx.send(ask);
+    lines.insert(port, tx);
+    tokio::spawn(line(format!("ws://127.0.0.1:{port}/{password}"), rx));
+}
+
+/// One connection, until the server ends it. The commands still waiting then fail: they aren't sent again, as they
+/// may have been carried out.
+async fn line(url: String, mut asks: mpsc::UnboundedReceiver<Ask>) {
+    let mut tries = 0;
+    let mut ws = loop {
+        match tokio_tungstenite::connect_async(url.as_str()).await {
+            Ok((ws, _)) => break ws,
+            // refused by the game, not by the system: it has too many connections for now
+            Err(e) if tries < 8 && !matches!(&e, tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused) => tries += 1,
+            Err(_) => return,
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let mut waiting: HashMap<i64, oneshot::Sender<String>> = HashMap::new();
+    loop {
+        tokio::select! {
+            ask = asks.recv() => {
+                let Some(ask) = ask else { return };
+                // whoever gave up, or never gets a reply (some commands have none), is forgotten here
+                waiting.retain(|_, w| !w.is_closed());
+                let text = serde_json::json!({ "Identifier": ask.id, "Message": ask.text, "Name": "satellite" }).to_string();
+                waiting.insert(ask.id, ask.reply);
+                if ws.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
+            m = ws.next() => {
+                let Some(Ok(m)) = m else { return };
+                let Message::Text(t) = m else { continue };
+                // the server also sends everything it prints, with other numbers
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) else { continue };
+                if let Some(w) = v["Identifier"].as_i64().and_then(|id| waiting.remove(&id)) {
+                    let _ = w.send(v["Message"].as_str().unwrap_or_default().to_string());
+                }
+            }
+        }
+    }
+}
 
 pub async fn serverinfo(port: u16, password: &str) -> Option<GameStats> {
-    let url = format!("ws://127.0.0.1:{port}/{password}");
-    let work = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.ok()?;
-        let id = 7001;
-        ws.send(Message::Text(serde_json::json!({"Identifier": id, "Message": "serverinfo", "Name": "satellite"}).to_string().into())).await.ok()?;
-        while let Some(Ok(m)) = ws.next().await {
-            let Message::Text(t) = m else { continue };
-            let v: serde_json::Value = serde_json::from_str(t.as_str()).ok()?;
-            if v.get("Identifier").and_then(|i| i.as_i64()) != Some(id) {
-                continue;
-            }
-            let info: serde_json::Value = serde_json::from_str(v.get("Message")?.as_str()?).ok()?;
-            let _ = ws.close(None).await;
-            let u = |k: &str| info.get(k).and_then(|x| x.as_u64());
-            let s = |k: &str| info.get(k).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
-            return Some(GameStats {
-                fps: info.get("Framerate").and_then(|x| x.as_f64()).map(|f| f as f32),
-                players: u("Players").map(|x| x as u32),
-                max_players: u("MaxPlayers").map(|x| x as u32),
-                queued: u("Queued").map(|x| x as u32),
-                entities: u("EntityCount"),
-                managed_memory_mb: u("Memory"),
-                hostname: s("Hostname"),
-                map: s("Map"),
-                protocol: s("Protocol"),
-            });
-        }
-        None
-    };
-    tokio::time::timeout(Duration::from_secs(3), work).await.ok().flatten()
+    let info: serde_json::Value = serde_json::from_str(&command(port, password, "serverinfo", 3).await.ok()?).ok()?;
+    let u = |k: &str| info.get(k).and_then(|x| x.as_u64());
+    let s = |k: &str| info.get(k).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
+    Some(GameStats {
+        fps: info.get("Framerate").and_then(|x| x.as_f64()).map(|f| f as f32),
+        players: u("Players").map(|x| x as u32),
+        max_players: u("MaxPlayers").map(|x| x as u32),
+        queued: u("Queued").map(|x| x as u32),
+        entities: u("EntityCount"),
+        managed_memory_mb: u("Memory"),
+        hostname: s("Hostname"),
+        map: s("Map"),
+        protocol: s("Protocol"),
+    })
 }
 
 /// The RCON port and password of an instance that has RCON (Rust), while it runs.
@@ -52,23 +109,16 @@ pub fn of(s: &crate::server::Server) -> anyhow::Result<(u16, String)> {
 
 /// Runs a command and returns the server's reply (its "Message"). Waits up to `secs` (a save can take a while).
 pub async fn command(port: u16, password: &str, cmd: &str, secs: u64) -> anyhow::Result<String> {
-    let url = format!("ws://127.0.0.1:{port}/{password}");
-    let id: i64 = 7100 + (rand::random::<u16>() as i64);
-    let work = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|_| anyhow::anyhow!("RCON isn't answering (is the server fully started?)"))?;
-        ws.send(Message::Text(serde_json::json!({"Identifier": id, "Message": cmd, "Name": "satellite"}).to_string().into())).await?;
-        while let Some(m) = ws.next().await {
-            let Message::Text(t) = m? else { continue };
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) else { continue };
-            if v.get("Identifier").and_then(|i| i.as_i64()) != Some(id) {
-                continue;
-            }
-            let _ = ws.close(None).await;
-            return Ok(v.get("Message").and_then(|m| m.as_str()).unwrap_or_default().to_string());
-        }
-        anyhow::bail!("RCON closed without answering")
-    };
-    tokio::time::timeout(Duration::from_secs(secs), work).await.map_err(|_| anyhow::anyhow!("RCON didn't answer within {secs} s"))?
+    static NEXT: AtomicI64 = AtomicI64::new(7100);
+    // a number of its own, and one the game reads as an int
+    let id = 7100 + NEXT.fetch_add(1, Ordering::Relaxed) % 1_000_000_000;
+    let (reply, answer) = oneshot::channel();
+    send(port, password, Ask { id, text: cmd.to_string(), reply });
+    match tokio::time::timeout(Duration::from_secs(secs), answer).await {
+        Ok(Ok(r)) => Ok(r),
+        Ok(Err(_)) => anyhow::bail!("RCON isn't answering (is the server fully started?)"),
+        Err(_) => anyhow::bail!("RCON didn't answer within {secs} s"),
+    }
 }
 
 /// Quotes an argument for a Rust console command.
@@ -86,5 +136,64 @@ pub async fn listen(port: u16, password: &str, mut on: impl FnMut(serde_json::Va
                 on(v);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in game server: takes `limit` connections in all, answers after some output of its own (never to
+    /// "quiet"), and hangs up on "bye". Gives its port and how many connections it took.
+    async fn game(limit: usize) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                if n.fetch_add(1, Ordering::SeqCst) >= limit {
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(c).await.unwrap();
+                    while let Some(Ok(Message::Text(t))) = ws.next().await {
+                        let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                        let say = |id: i64, m: String| Message::Text(serde_json::json!({ "Identifier": id, "Message": m, "Type": "Generic" }).to_string().into());
+                        ws.send(say(0, "something the server prints".into())).await.unwrap();
+                        match v["Message"].as_str().unwrap() {
+                            "quiet" => {}
+                            "bye" => return,
+                            m => ws.send(say(v["Identifier"].as_i64().unwrap(), format!("did {m}"))).await.unwrap(),
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn commands_share_a_connection() {
+        let (port, seen) = game(2).await;
+        let (a, b, q) = tokio::join!(command(port, "pw", "one", 3), command(port, "pw", "two", 3), command(port, "pw", "quiet", 1));
+        assert_eq!((a.unwrap().as_str(), b.unwrap().as_str()), ("did one", "did two"));
+        // no reply isn't a broken connection
+        assert!(q.unwrap_err().to_string().contains("didn't answer within"));
+        for i in 0..20 {
+            assert_eq!(command(port, "pw", &format!("n{i}"), 3).await.unwrap(), format!("did n{i}"));
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        // the server restarts: what was waiting fails at once, and the next command connects again
+        assert!(command(port, "pw", "bye", 3).await.unwrap_err().to_string().contains("isn't answering"));
+        assert_eq!(command(port, "pw", "again", 3).await.unwrap(), "did again");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn no_server_is_said_at_once() {
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let t = std::time::Instant::now();
+        assert!(command(port, "pw", "one", 5).await.is_err() && t.elapsed().as_secs() < 2);
     }
 }

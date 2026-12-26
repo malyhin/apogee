@@ -798,6 +798,7 @@ async function saveEditor(fp, force = false) {
     renderEditorTabs(fp);
     updateStatus(fp);
     if (st.path === parentOf(ed.path)) openDir(fp, st.path, true);
+    modsFileSaved(fp, ed.path);
     return true;
   } catch (e) {
     const msg = String(e);

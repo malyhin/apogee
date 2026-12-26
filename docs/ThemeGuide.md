@@ -13,17 +13,24 @@ small JSON file, so you can share it, keep it in a repository, or edit it by han
 
 ## Picking a theme
 
-Open the app's **Settings** (the sliders icon at the bottom of the sidebar) → **Custom theme**, and choose one
-from the list: the presets (Midnight, Moss, Graphite, Ember) or your own. **None** goes back to the plain look.
+Open the app's **Settings** (the sliders icon at the bottom of the sidebar) → **Custom theme**, and click
+one of the small previews (or go through them with the arrow keys): the presets (Midnight, Moss, Graphite, Ember, and three dark Green Forest ones) or your own. **None**
+goes back to the plain look.
 A theme goes over the app's light or dark mode (the half-circle icon at the bottom of the sidebar switches
 those).
+
+**Green Forest** is frosted glass and a little film grain over a forest: **Mist** (pines in fog, the softest),
+**Canopy** (treetops from above, emerald and crisp) and **Ferns** (the forest floor, mossy). To change how strong an
+effect is, choose **Edit a copy** → **CSS**: the glass, its blur (`--glass-blur`) and how soft the picture is
+(`--haze`) are at the top; the grain is the `opacity` inside `--grain`. With Windows' *Transparency effects* turned
+off, the panels are solid.
 
 ## Making one in the app
 
 **New theme** opens the theme editor beside the window. Everything you change shows at once in the app, so you
 can click around while you work. Nothing is kept until you press **Save**; **Cancel** puts things back.
 
-The editor has three tabs:
+The editor has four tabs:
 
 1. **Colours and type**
    - *Starts from:* light, dark, or whichever mode the app is in (auto). Choose the one closest to your colours.
@@ -40,6 +47,9 @@ The editor has three tabs:
 
    **Pick a part** (at the bottom of the editor) lets you click anything in the window to jump to its settings.
 3. **CSS:** anything the other tabs can't do, in the same editor as files. It applies after everything else.
+4. **Preview:** how the theme looks in the list in Settings. It follows the theme by itself; here you can give it its
+   own background (a colour, a gradient or a picture), change the name's colour and font, the box behind the name, the
+   border and the corners, and choose between a small window and just the name.
 
 Give it a name at the top of the editor, then **Save**.
 
@@ -48,6 +58,7 @@ Give it a name at the top of the editor, then **Save**.
 All of these are in Settings → **Custom theme**:
 
 - **Edit** opens the chosen theme in the editor. For a preset it's **Edit a copy**: presets themselves don't change.
+- **Customise preview** opens the editor on its Preview tab (for a preset, in a copy).
 - **Export…** saves the theme as a `.apogee-theme.json` file to share. Pictures are inside the file (they're
   shrunk when you add them), so it's the only file you need to send.
 - **Import…** reads a `.apogee-theme.json` (or a `.satellite-theme.json` from before the rename), or a plain
@@ -67,6 +78,7 @@ too: the app reads them when it starts.
   "fonts": { ... },              // fonts (below)
   "parts": { ... },              // per-part fills, text, borders, roundness (below)
   "css": "",                     // your own CSS, applied last
+  "preview": { ... },            // how it looks in the list in Settings (below); optional
   "version": 1
 }
 ```
@@ -127,6 +139,17 @@ A **fill** is one of:
   "base": "#0b0d14" }            // the colour behind it, where it doesn't reach
 ```
 Pictures are easiest to add in the editor, which shrinks them and writes the `src` for you.
+
+**preview**: every key is optional; what's left out comes from the theme.
+
+| key | what it sets |
+|---|---|
+| `fill` | the background, as a fill (above). Pictures are kept at 640 pixels |
+| `text` | the name's colour |
+| `font` | the name's font |
+| `box` | the colour of the box behind the name (`#rrggbbaa` to see through it) |
+| `border`, `radius` | the border's colour, and the corners' roundness in pixels |
+| `layout` | `"window"` (a small window, the default) or `"name"` (just the name) |
 
 ## An example
 

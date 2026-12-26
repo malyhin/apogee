@@ -1,7 +1,7 @@
 # What the agent offers the manager
 
 The device-side features for the release: agent updates, backups, game updates and wipes, schedules, alerts,
-reachability, players and diagnostics. The agent does all the work; the manager shows it and calls these. Ops
+reachability, players, mods and diagnostics. The agent does all the work; the manager shows it and calls these. Ops
 are sent as `{"op": "...", ...}` requests over the existing connection (the CLI does the same:
 `satellite-cli do ADDR USER PASS 'OP-JSON'`). Every change is written to the device's audit log.
 
@@ -10,7 +10,7 @@ are sent as `{"op": "...", ...}` requests over the existing connection (the CLI 
 
 **Feature check.** `info.features` lists what the device can do: `limits`, `history`, `identity`,
 `agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`,
-`install_branch`, `update_on_start`. A
+`install_branch`, `update_on_start`, `mods`. A
 manager offers only what's listed, so a newer manager works with an older agent (and says "update the agent").
 
 ## Agent updates
@@ -131,6 +131,24 @@ which LAN address, or wait: Steam takes a few minutes to list a new server).
 | `chat_history {instance}` | `{messages: [ChatMessage]}`, the last 200 since the agent started. |
 
 Event `chat` brings each message live: `{instance, time_unix, channel, steam_id, name, message}`.
+
+## Mods (Rust on x86-64)
+
+Carbon, from the GitHub releases of `CarbonCommunity/Carbon`: the build for the instance's branch, checked against
+the SHA-256 GitHub gives. The answers name the `framework` so that others can be added.
+
+| Op | Answer |
+|---|---|
+| `mods_status {instance}` | `{supported, framework, version, enabled, loaded, oxide}`. `framework`: null or "carbon". `enabled`: the server starts with it. `loaded`: whether the running server has it (null: not running, or not ready to say). `oxide`: Oxide is there, so Carbon can't be installed. |
+| `mods_check {instance}` | `{installed, latest, protocol, update_available}` |
+| `mods_install {instance, backup_first?}` *job* | Installs, updates or repairs. Downloads and checks first; only then stops a running server, and starts it again. Plugins, data and settings are never replaced. Result `{from, to, loaded}`. |
+| `mods_remove {instance, everything?, backup_first?}` *job* | To the trash; with `everything` the plugins, their data and settings too. Result `{items: [{from, to}]}`. |
+| `mods_enable {instance, on}` | Whether the next start loads it (`carbon/.apogee-off` is there when not). |
+| `mods_settings {instance}` | `{exists, path, values, mtime_ms}`: `carbon/config.json` as it is. Carbon writes it on its first start. |
+| `set_mods_settings {instance, changes, expect_mtime_ms?}` | `changes`: `{"Watchers.ScriptWatchers": false, …}`. Only settings that are in the file, with a value of the same kind; `Rcon` can only be true. Refused if the file changed since. The same answer, with `applied`: a running server read it. No changes: only has Carbon read the file again. |
+| `list_plugins {instance}` | `{plugins: [{file, name, title, author, version, description, on, size, modified_unix, path, config, previous, state, …}], live}`. `config`: its settings file, if there. `previous`: the version it can go back to. With `live` (the server answered), a plugin that's on has a `state`: loaded (with `hook_ms`, `memory`, `exceptions`, `uptime_secs`), failed (with `errors: [{message, line, code}]`, and `old_runs` if the version before still runs), unloaded or waiting. |
+| `add_plugins {instance, from}` | `from`: a folder in `<instance>/.apogee-plugins/`, made with `make_dir` and filled with uploads; it's deleted after. `{added: [{file, title, version, from, off}], refused: [{file, why}]}`; `from` is the version it replaced, `off` that it's switched off. |
+| `plugin_action {instance, file, action}` | `action`: reload, on, off, previous (`{version}`), remove (`{items}`, to undo it with `rename`). |
 
 ## Diagnostics
 

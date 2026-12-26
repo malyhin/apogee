@@ -4,11 +4,12 @@
   const fp = 'a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00';
   let known = window.__MOCK_KNOWN__ ? [{ fingerprint: fp, short_fp: 'A1B2-C3D4-E5F6-0718', name: 'raspberrypi', addr: '192.168.88.20:47860', user: 'mike', mode: 'full', online: true, connected: false }] : [];
   const nearby = [{ name: 'raspberrypi', host: 'raspberrypi.local.', addrs: ['192.168.88.20'], port: 47860, fingerprint: fp, mode: 'full', version: '0.1.0' }, { name: 'nas-box', host: 'nas.local.', addrs: ['192.168.88.31'], port: 47860, fingerprint: 'ff', mode: 'server', version: '0.1.0' }];
-  // window.__MOCK_ARCH__ = 'x86_64' to look at an x86-64 device (the setup wizard offers SteamCMD there)
+  // window.__MOCK_ARCH__ = 'x86_64' to look at an x86-64 device (the setup wizard offers SteamCMD there, and its
+  // servers have a Mods tab: __CARBON__ = '2.0.270' has Carbon and some plugins on them, __OXIDE__ = true has Oxide)
   const arch = window.__MOCK_ARCH__ || 'aarch64';
   let settings = {};
   try { settings = JSON.parse(localStorage.getItem('mock-settings') || '{}'); } catch (_) {}
-  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start'];
+  const FEATURES = window.__OLD_AGENT__ ? [] : ['limits', 'history', 'identity', 'agent_update', 'backups', 'game_update', 'wipe', 'schedules', 'alerts', 'reach', 'players', 'diagnostics', 'install_branch', 'update_on_start', 'mods'];
   const info = { features: FEATURES, last_update: window.__LAST_UPDATE__ || null, name: 'Aquila Ferox', words: 'Aquila Ferox', hostname: 'raspberrypi', os: 'Debian GNU/Linux 13 (trixie)', arch, version: '0.1.0', mode: 'full', setup_done: true, page_size: 4096, privileged: true, fingerprint: fp, server_name: 'Rust (Ferrite)' };
   const fresh = { ...info, mode: null, setup_done: false, page_size: arch === 'aarch64' ? 16384 : 4096, server_name: null };
 
@@ -135,6 +136,62 @@
   const chat = [{ instance: 'rust-ferrite', time_unix: now() - 600, channel: 0, steam_id: '76561198000000002', name: 'Lumerivvu', message: 'anyone near outpost?' }, { instance: 'rust-ferrite', time_unix: now() - 400, channel: 1, steam_id: '76561198000000001', name: 'Mike', message: 'on my way' }];
   const isUp = (id) => ['running', 'starting'].includes(statuses[id]?.state);
   const needUp = (id) => { if (!isUp(id)) throw `${id} isn't running`; };
+  // Carbon and its plugins, as an x86-64 agent answers (see "Mods" in docs/AGENT-API.md)
+  const carbonOf = {}; // instance -> { version, enabled, loaded, prev }
+  const csText = (name, version, author, about) => `namespace Carbon.Plugins\n{\n    [Info("${name}", "${author}", "${version}")]\n    [Description("${about}")]\n    public class ${name} : CarbonPlugin { }\n}\n`;
+  const CARBON_CFG = () => ({ DeveloperMode: false, IsModded: true, Prefixes: [{ Value: '/', PrintToChat: false }], Rcon: true, Language: 'en', Watchers: { ScriptWatchers: true, ZipScriptWatchers: true, ScriptWatcherOption: 0 }, Permissions: { BypassAdminCooldowns: false }, Analytics: { Enabled: true }, SelfUpdating: { Enabled: true, HookUpdates: true, RedirectUri: '' }, Debugging: { HookLagSpikeThreshold: 1000 }, Logging: { LogFileMode: 2, LogVerbosity: 0 }, Compiler: { UnloadOnFailure: false } });
+  const instDir = (id) => instances.find((x) => x.id === id).dir;
+  const needCarbon = (id) => { if (!carbonOf[id]) throw "Carbon isn't installed on this server"; return carbonOf[id]; };
+  const putCarbon = (id, version) => { const d = `${instDir(id)}/carbon`; ['plugins/backups', 'configs', 'data', 'logs'].forEach((k) => mkdir(`${d}/${k}`)); if (!files.has(`${d}/config.json`)) put(`${d}/config.json`, JSON.stringify(CARBON_CFG(), null, 2)); put(`${d}/logs/Carbon.Preloader.log`, 'Initialized Carbon.Startup\n'); carbonOf[id] = { prev: {}, enabled: true, ...carbonOf[id], version, loaded: isUp(id) }; };
+  if (window.__CARBON__ && arch === 'x86_64') {
+    const d = `${SRV}/carbon`;
+    putCarbon('rust-ferrite', window.__CARBON__);
+    put(`${d}/plugins/Kits.cs`, csText('Kits', '4.4.8', 'k1lly0u', 'Create kits containing items that players can redeem'));
+    put(`${d}/plugins/NTeleportation.cs`, csText('NTeleportation', '1.9.2', 'nivex', 'Multiple teleportation systems for admin and players'));
+    put(`${d}/plugins/Backpacks.cs`, csText('Backpacks', '3.14.1', 'WhiteThunder', 'Allows players to have a Backpack which provides them extra inventory space'));
+    put(`${d}/plugins/backups/ZLevelsRemastered.cs`, csText('ZLevelsRemastered', '3.2.0', 'nivex', 'Lets players level up as they harvest different resources and when crafting'));
+    ['Kits', 'NTeleportation'].forEach((n) => put(`${d}/configs/${n}.json`, '{\n  "Cooldown": 60\n}\n'));
+    carbonOf['rust-ferrite'].prev = { 'Kits.cs': '4.4.7' };
+  }
+  const pluginAt = (id, f) => [`${instDir(id)}/carbon/plugins/${f}`, `${instDir(id)}/carbon/plugins/backups/${f}`].find((k) => files.has(k));
+  const infoOf = (t) => { const m = /\[Info\("([^"]*)", "([^"]*)", "([^"]*)"\)\]/.exec(t) || []; return { title: m[1], author: m[2], version: m[3], description: (/\[Description\("([^"]*)"\)\]/.exec(t) || [])[1] || '' }; };
+  const modCfg = (id) => { const k = `${instDir(id)}/carbon/config.json`; const f = files.get(k); return { exists: !!f, path: k, values: f ? JSON.parse(f.text) : null, mtime_ms: f ? f.mtime : null }; };
+  Object.assign(instOps, {
+    mods_status: (o) => { const k = carbonOf[o.instance]; return { supported: true, framework: k ? 'carbon' : null, version: k?.version ?? null, enabled: k?.enabled ?? true, loaded: k && isUp(o.instance) ? (window.__NOT_LOADED__ ? false : k.loaded) : null, oxide: !!window.__OXIDE__ }; },
+    mods_check: async (o) => { await new Promise((r) => setTimeout(r, 200)); if (window.__NO_GITHUB__) throw "can't reach GitHub: timed out"; const v = carbonOf[o.instance]?.version ?? null; return { installed: v, latest: '2.0.274', protocol: '2026.12.03.1', update_available: !!v && v !== '2.0.274' }; },
+    mods_install: (o) => { window.__MODS_INSTALL__ = o; const from = carbonOf[o.instance]?.version ?? null; return fakeJob(() => { putCarbon(o.instance, '2.0.274'); return { from, to: '2.0.274', loaded: isUp(o.instance) ? true : null }; }, 'Downloading Carbon (21 MB)'); },
+    mods_remove: (o) => { window.__MODS_REMOVE__ = o; needCarbon(o.instance); return fakeJob(() => { delete carbonOf[o.instance]; if (o.everything) fsOps.trash({ paths: [`${instDir(o.instance)}/carbon`] }); return { items: [] }; }, 'Moving Carbon to the trash'); },
+    mods_enable: (o) => { needCarbon(o.instance).enabled = o.on; return null; },
+    mods_settings: (o) => { needCarbon(o.instance); return modCfg(o.instance); },
+    set_mods_settings: (o) => { needCarbon(o.instance); const c = modCfg(o.instance); if (o.expect_mtime_ms && o.expect_mtime_ms !== c.mtime_ms) throw 'it changed on the device since you opened it'; for (const [k, v] of Object.entries(o.changes)) { const ks = k.split('.'), last = ks.pop(); ks.reduce((a, b) => a[b], c.values)[last] = v; } window.__MODS_SET__ = o.changes; const f = files.get(c.path); f.text = JSON.stringify(c.values, null, 2); f.mtime = Date.now(); return { ...modCfg(o.instance), applied: isUp(o.instance) }; },
+    list_plugins: (o) => {
+      const k = needCarbon(o.instance), d = `${instDir(o.instance)}/carbon`, live = isUp(o.instance) && k.loaded;
+      const of = (folder, on) => kids(folder).filter((p) => /\.cs$/.test(p)).map((p) => {
+        const file = p.split('/').pop(), name = file.slice(0, -3), i = infoOf(files.get(p).text), bad = on && live && (window.__BROKEN__ || 'NTeleportation') === name;
+        return { file, name, on, size: files.get(p).size, modified_unix: Math.floor(files.get(p).mtime / 1000), ...i, title: i.title || name, path: p, config: files.has(`${d}/configs/${name}.json`) ? `${d}/configs/${name}.json` : null, previous: k.prev[file] ?? null,
+          ...(on && live ? (bad ? { state: 'failed', old_runs: false, errors: [{ line: 214, message: "'BasePlayer' does not contain a definition for 'IsFrozen'", code: 'CS1061' }] } : { state: 'loaded', hook_ms: name === 'Backpacks' ? 9000 : 120, memory: 4e6, exceptions: name === 'Backpacks' ? 3 : 0, uptime_secs: 300 }) : {}) };
+      });
+      return { plugins: [...of(`${d}/plugins`, true), ...of(`${d}/plugins/backups`, false)].sort((a, b) => a.title.localeCompare(b.title)), live };
+    },
+    add_plugins: (o) => {
+      const k = needCarbon(o.instance), added = [], refused = [];
+      for (const p of kids(norm(o.from))) {
+        const file = p.split('/').pop(), name = file.replace(/( \(\d+\))?\.cs$/, ''), old = pluginAt(o.instance, `${name}.cs`);
+        if (/^page/.test(name)) { refused.push({ file, why: "that's a web page, not the plugin: use the site's download button" }); continue; }
+        const from = old ? infoOf(files.get(old).text).version : null;
+        put(old || `${instDir(o.instance)}/carbon/plugins/${name}.cs`, csText(name, '9.0.0', 'someone', 'Dropped onto the window')); if (from) k.prev[`${name}.cs`] = from;
+        added.push({ file: `${name}.cs`, title: name, version: '9.0.0', from, off: !!old && old.includes('/backups/') });
+      }
+      for (const q of [...files.keys()]) if (q.includes('/.apogee-plugins')) files.delete(q);
+      window.__ADDED__ = { added, refused }; return { added, refused };
+    },
+    plugin_action: (o) => {
+      window.__PLUGIN__ = o; const k = needCarbon(o.instance), at = pluginAt(o.instance, o.file), d = `${instDir(o.instance)}/carbon/plugins`; if (!at) throw `there's no plugin ${o.file}`;
+      if (o.action === 'on') moveTree(at, `${d}/${o.file}`); else if (o.action === 'off') moveTree(at, `${d}/backups/${o.file}`); else if (o.action === 'remove') return fsOps.trash({ paths: [at] });
+      else if (o.action === 'previous') { const f = files.get(at), now_ = infoOf(f.text).version, version = k.prev[o.file]; f.text = f.text.replace(now_, version); k.prev[o.file] = now_; return { version }; }
+      return null;
+    },
+  });
   let build = '19811111';
   Object.assign(instOps, {
     list_backups: (o) => ({ backups: backups.map((b) => ({ ...b, instance: o.instance, path_shown: `${bkDir(o.instance)}/${b.name}` })).sort((a, b) => b.created_unix - a.created_unix), folder: bkDir(o.instance), keep: instances.find((x) => x.id === o.instance)?.keep_backups ?? 10 }),

@@ -886,6 +886,52 @@ impl Conn {
                 let s = self.server(&instance)?;
                 serde_json::json!({ "messages": crate::players::history(&s.id) })
             }
+            // ---- mods ----
+            Op::ModsStatus { instance } => crate::mods::status(&self.server(&instance)?).await?,
+            Op::ModsCheck { instance } => crate::mods::check(&self.server(&instance)?).await?,
+            Op::ModsInstall { instance, backup_first } => {
+                let s = self.server(&instance)?;
+                crate::mods::need_rust(&s)?;
+                self.state().audit(&who, &format!("installing Carbon in {}", s.id));
+                let state_dir = self.agent.cfg.state_dir.clone();
+                self.spawn_task(move |emit| async move { crate::mods::install(&s, &state_dir, backup_first, emit).await })
+            }
+            Op::ModsRemove { instance, everything, backup_first } => {
+                let s = self.server(&instance)?;
+                crate::mods::need_rust(&s)?;
+                self.state().audit(&who, &format!("removing Carbon from {}{}", s.id, if everything { ", with its plugins and settings" } else { "" }));
+                let files = self.files();
+                self.spawn_task(move |emit| async move { crate::mods::remove(&s, files, everything, backup_first, emit).await })
+            }
+            Op::ModsEnable { instance, on } => {
+                let s = self.server(&instance)?;
+                crate::mods::enable(&s, on).await?;
+                self.state().audit(&who, &format!("{} starts {} Carbon", s.id, if on { "with" } else { "without" }));
+                serde_json::Value::Null
+            }
+            Op::ModsSettings { instance } => crate::mods::settings(&self.server(&instance)?, &self.files()).await?,
+            Op::SetModsSettings { instance, changes, expect_mtime_ms } => {
+                let s = self.server(&instance)?;
+                let what = changes.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", ");
+                let r = crate::mods::set_settings(&s, &self.files(), changes, expect_mtime_ms).await?;
+                self.state().audit(&who, &format!("Carbon settings of {}: {}", s.id, if what.is_empty() { "read again".into() } else { what.chars().take(300).collect::<String>() }));
+                r
+            }
+            Op::ListPlugins { instance } => crate::plugins::list(&self.server(&instance)?, &self.files()).await?,
+            Op::AddPlugins { instance, from } => {
+                let s = self.server(&instance)?;
+                let r = crate::plugins::add(&s, &self.files(), &from).await?;
+                for a in r["added"].as_array().into_iter().flatten() {
+                    self.state().audit(&who, &format!("plugin {} {} added to {}", a["file"], a["version"], s.id));
+                }
+                r
+            }
+            Op::PluginAction { instance, file, action } => {
+                let s = self.server(&instance)?;
+                let r = crate::plugins::action(&s, &self.files(), &file, &action).await?;
+                self.state().audit(&who, &format!("plugin {file} of {}: {action}", s.id));
+                r
+            }
             Op::Diagnostics => {
                 let a = self.agent.clone();
                 tokio::task::spawn_blocking(move || crate::diag::bundle(&a)).await?

@@ -1,0 +1,13 @@
+Pictures of the Green Forest themes
+
+The photos are CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/): free to use, change and share, with no
+credit required. They were published on Unsplash while it used CC0 (before June 2017) and are kept on Wikimedia
+Commons. Cropped, scaled down and colour-graded for Apogee; each has a small
+-preview.webp for the list of themes.
+
+forest-mist.webp     "Lush green pine forest" by Andrew Coelho
+                     https://commons.wikimedia.org/wiki/File:Lush_green_pine_forest_(Unsplash).jpg
+forest-canopy.webp   "Drone Forest" by Geran de Klerk
+                     https://commons.wikimedia.org/wiki/File:Drone_Forest_(Unsplash).jpg
+forest-ferns.webp    "Green forest carpet" by Dimitri Yakymuk
+                     https://commons.wikimedia.org/wiki/File:Green_forest_carpet_(Unsplash).jpg

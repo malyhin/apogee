@@ -36,6 +36,63 @@ const VARS = [
   ['bad', '--bad', 'Problem'],
 ];
 
+/* ---------------- Green Forest: frosted glass and film grain over a forest (its pictures are in themes/) ---------------- */
+/** Film grain: a small tile of noise the browser draws itself. It's mostly dark, so it doesn't grey the picture.
+ * Keep it faint: Windows' own Acrylic has its noise at 0.02, and grain shows more the darker the theme. */
+const grain = (strength) => `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1 1 1 0 -1.25 1 1 1 0 -1.25 1 1 1 0 -1.25 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='${strength}'/%3E%3C/svg%3E")`;
+
+/** What the variants share. The panel colours stay solid in `vars` (the editor and menus use them); the glass is here. */
+const forestCss = (o) => `/* The look: change these to taste. */
+:root[data-theme] {
+  --glass: ${o.glass}; /* cards, the header, devices and instances */
+  --glass-raised: ${o.raised}; /* cards under the pointer, the selected device or instance */
+  --glass-field: ${o.field}; /* text fields */
+  --glass-edge: ${o.edge}; /* the light along a card's top edge */
+  --glass-blur: ${o.blur}px;
+  --haze: ${o.haze}px; /* how soft the picture itself is */
+  --grain: ${grain(o.grain)};
+  --on-accent: ${o.onAccent};
+  --faint: ${o.faint};
+  --shadow: 0 1px 0 0 var(--glass-edge) inset, 0 8px 24px #0000003d;
+}
+
+/* The picture: a haze (blur) and a shade over it, then grain. Glass comes above the grain and blurs it away. */
+#main { z-index: 0; }
+#sidebar { z-index: 1; }
+#main::before, #main::after, #sidebar::before, #sidebar::after { content: ""; position: absolute; inset: 0; z-index: -3; pointer-events: none; }
+#main::after, #sidebar::after { z-index: -2; }
+#main::before { backdrop-filter: blur(var(--haze)); ${o.mask ? `mask-image: ${o.mask}; ` : ''}}
+#sidebar::before { backdrop-filter: blur(26px) saturate(1.25); }
+#main::after { background: var(--grain), ${o.shade}; }
+#sidebar::after { background: var(--grain); }
+
+/* A device's or instance's title and tabs: one sheet of glass behind both, up to the top of the window. */
+.tabs { position: relative; }
+.tabs::before { content: ""; position: absolute; inset: -240px 0 0; z-index: -1; pointer-events: none; background-color: var(--glass); backdrop-filter: blur(var(--glass-blur)) saturate(1.3); }
+
+/* Glass. */
+.card, .list-item, .fm-list, .fm-editor, .sched, .dev-item, .inst-item, .act-item { background-color: var(--glass); backdrop-filter: blur(var(--glass-blur)) saturate(1.3); }
+.dev-item, .inst-item { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 7%, transparent); }
+.option { background-color: var(--glass-field); }
+.list-item:hover, .dev-item:hover, .inst-item:hover, .act-item:hover, .dev-item.active, .dev-item.active:hover, .inst-item.active { background-color: var(--glass-raised); }
+input[type=text], input[type=password], input[type=search], input.num, input.s-time, .w-seed, textarea, select { background-color: var(--glass-field); }
+.btn:not(.primary) { background-color: color-mix(in srgb, var(--text) 7%, transparent); border-color: color-mix(in srgb, var(--text) 18%, transparent); }
+.btn:not(.primary):hover { background-color: color-mix(in srgb, var(--text) 14%, transparent); }
+.backdrop { background: ${o.dim}; backdrop-filter: blur(8px); }
+
+/* Windows' "Transparency effects" turned off: solid panels, no blur. */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme] { --glass: var(--panel); --glass-raised: var(--panel-2); --glass-field: var(--bg); }
+  .card, .list-item, .fm-list, .fm-editor, .sched, .dev-item, .inst-item, .act-item, .tabs::before, .backdrop { backdrop-filter: none; }
+}`;
+
+/** The same picture behind the page and, darker and blurred, behind the sidebar; terminals in the forest's black. */
+const forestParts = (src, main, side, term, w = 2400, h = 1500) => ({
+  app: { fill: { type: 'image', src, w, h, fit: 'cover', x: 50, y: 50, ...main } },
+  sidebar: { fill: { type: 'image', src, w, h, fit: 'cover', x: 0, y: 50, ...side }, border: '#ffffff14' },
+  terminal: { fill: { type: 'color', color: term[0] }, text: term[1] },
+});
+
 /** Built-in presets: starting points, and examples of what a theme can do. */
 const PRESETS = [
   { id: 'preset-midnight', name: 'Midnight', preset: true, base: 'dark', vars: { bg: '#0b0d14', panel: '#11141c', panel2: '#1a1e28', sidebar: '#07080d', border: '#262b38', text: '#eef0f5', muted: '#a3a9b8', accent: '#5b8cf5' }, parts: {}, css: '' },
@@ -46,6 +103,30 @@ const PRESETS = [
     vars: { bg: '#161513', panel: '#1c1a18', panel2: '#262421', sidebar: '#12110f', border: '#302c28', text: '#efe9de', muted: '#aaa398', accent: '#e07a4a' },
     parts: { sidebar: { fill: { type: 'gradient', kind: 'linear', angle: 180, stops: [{ color: '#2a1b14', at: 0 }, { color: '#12110f', at: 70 }] } } },
     css: '',
+  },
+  {
+    // pines on a slope in drifting fog: cool, soft, the haziest glass
+    id: 'preset-forest-mist', name: 'Green Forest: Mist', preset: true, base: 'dark',
+    vars: { bg: '#0d1511', panel: '#121d17', panel2: '#1c2a22', sidebar: '#0a120e', border: '#2b3d33', text: '#ebf2ec', muted: '#b3c2b7', accent: '#9bd3a8', ok: '#7fd394', warn: '#e4b863', bad: '#f08d7d' },
+    preview: { fill: { type: 'image', src: 'themes/forest-mist-preview.webp', w: 640, h: 400, fit: 'cover', x: 50, y: 50, tint: '#0a130e', tintAlpha: 0.12 }, font: '"Palatino Linotype"' },
+    parts: forestParts('themes/forest-mist.webp', { tint: '#0a130e', tintAlpha: 0.46, base: '#0d1511' }, { tint: '#08110c', tintAlpha: 0.6, base: '#0a120e' }, ['#09110d', '#dfeae1']),
+    css: forestCss({ glass: '#101c1699', raised: '#22342bb8', field: '#08110ca6', edge: '#ffffff12', blur: 22, haze: 5, grain: 0.012, onAccent: '#0b1a11', faint: '#8a9c90', dim: '#060c0999', mask: 'linear-gradient(200deg, transparent 12%, #000 62%)', shade: 'linear-gradient(180deg, #08110c8c 0%, #08110c1f 34%, #08110c66 100%)' }),
+  },
+  {
+    // treetops from straight above: near-black gaps, emerald crowns, the clearest
+    id: 'preset-forest-canopy', name: 'Green Forest: Canopy', preset: true, base: 'dark',
+    vars: { bg: '#06100b', panel: '#0b1912', panel2: '#13271c', sidebar: '#040c08', border: '#1d3628', text: '#e6f3ea', muted: '#a3bcad', accent: '#46cc8a', ok: '#5fd693', warn: '#e6b455', bad: '#f0857a' },
+    preview: { fill: { type: 'image', src: 'themes/forest-canopy-preview.webp', w: 640, h: 400, fit: 'cover', x: 50, y: 50, tint: '#030b07', tintAlpha: 0.1 }, font: '"Palatino Linotype"' },
+    parts: forestParts('themes/forest-canopy.webp', { tint: '#030b07', tintAlpha: 0.5, base: '#06100b' }, { x: 100, tint: '#030b07', tintAlpha: 0.62, base: '#040c08' }, ['#040b07', '#d6ebde']),
+    css: forestCss({ glass: '#08150e9e', raised: '#143022bf', field: '#040c08a6', edge: '#8dffc414', blur: 14, haze: 1.2, grain: 0.01, onAccent: '#03140b', faint: '#7b9786', dim: '#020805a6', shade: 'radial-gradient(120% 90% at 60% 30%, transparent 30%, #020805a6 100%), linear-gradient(180deg, #030b0799 0%, transparent 30%)' }),
+  },
+  {
+    // ferns and leaves underfoot: earthy, a moss accent
+    id: 'preset-forest-ferns', name: 'Green Forest: Ferns', preset: true, base: 'dark',
+    vars: { bg: '#0c100c', panel: '#131913', panel2: '#1f281d', sidebar: '#090d09', border: '#2e392b', text: '#eef1e6', muted: '#b4bda7', accent: '#b0cf69', ok: '#86cf7c', warn: '#e8b551', bad: '#ee8b75' },
+    preview: { fill: { type: 'image', src: 'themes/forest-ferns-preview.webp', w: 640, h: 400, fit: 'cover', x: 50, y: 50, tint: '#090d08', tintAlpha: 0.05 }, font: '"Palatino Linotype"' },
+    parts: forestParts('themes/forest-ferns.webp', { tint: '#090d08', tintAlpha: 0.42, base: '#0c100c' }, { tint: '#070b07', tintAlpha: 0.58, base: '#090d09' }, ['#090c08', '#e6ead9']),
+    css: forestCss({ glass: '#11170fad', raised: '#283322bf', field: '#090d08b3', edge: '#f4ffd612', blur: 10, haze: 2.4, grain: 0.013, onAccent: '#141a08', faint: '#8d9880', dim: '#060805a6', shade: 'radial-gradient(110% 90% at 55% 45%, transparent 25%, #070a06b3 100%), linear-gradient(180deg, #090d0880 0%, transparent 28%)' }),
   },
 ];
 
@@ -65,19 +146,19 @@ function hexA(hex, a) {
 function partSize(f, partSel) {
   const el = partSel ? document.querySelector(partSel.split(',')[0]) : null;
   const r = el?.getBoundingClientRect();
-  const elemTall = r && r.width ? r.height / r.width : 0.5;
+  const elemTall = partSel === PREVIEW.sel ? PREVIEW.tall : r && r.width ? r.height / r.width : 0.5;
   const imgTall = f.w && f.h ? f.h / f.w : 0.5625;
   const z = f.zoom || 150;
   return elemTall > imgTall ? `auto ${z}%` : `${z}% auto`;
 }
 
-/** The CSS background for a fill. */
-function fillCss(f, partSel) {
-  if (!f) return '';
-  if (f.type === 'color') return `background: ${f.color} !important;`;
+/** A fill as CSS: its background, and the colour behind a picture. Null when there's nothing to show. */
+function fillStyle(f, partSel) {
+  if (!f) return null;
+  if (f.type === 'color') return { background: f.color };
   if (f.type === 'gradient') {
     const stops = (f.stops || []).map((s) => `${s.color} ${s.at}%`).join(', ');
-    return `background: ${f.kind === 'radial' ? `radial-gradient(circle at ${f.cx ?? 50}% ${f.cy ?? 50}%, ${stops})` : `linear-gradient(${f.angle ?? 180}deg, ${stops})`} !important;`;
+    return { background: f.kind === 'radial' ? `radial-gradient(circle at ${f.cx ?? 50}% ${f.cy ?? 50}%, ${stops})` : `linear-gradient(${f.angle ?? 180}deg, ${stops})` };
   }
   if (f.type === 'image' && f.src) {
     const size = { cover: 'cover', contain: 'contain', tile: 'auto', stretch: '100% 100%', part: f.fit === 'part' ? partSize(f, partSel) : '' }[f.fit || 'cover'];
@@ -85,10 +166,14 @@ function fillCss(f, partSel) {
     const pos = f.fit === 'part' || f.fit === 'cover' ? `${f.x ?? 50}% ${f.y ?? 50}%` : 'center';
     // a tint over the picture keeps text readable
     const tint = f.tintAlpha > 0 ? `linear-gradient(${hexA(f.tint, f.tintAlpha)}, ${hexA(f.tint, f.tintAlpha)}), ` : '';
-    return `background: ${tint}url("${f.src}") ${pos} / ${size} ${repeat} !important; background-color: ${f.base || 'transparent'} !important;`;
+    return { background: `${tint}url("${f.src}") ${pos} / ${size} ${repeat}`, base: f.base || 'transparent' };
   }
-  return '';
+  return null;
 }
+const fillCss = (f, partSel) => {
+  const c = fillStyle(f, partSel);
+  return c ? `background: ${c.background} !important;${c.base ? ` background-color: ${c.base} !important;` : ''}` : '';
+};
 
 function themeCss(t) {
   if (!t) return '';
@@ -120,6 +205,64 @@ function themeCss(t) {
   }
   if (t.css) out.push(`/* the theme's own CSS */\n${t.css}`);
   return out.join('\n');
+}
+
+/* ---------------- a theme's preview: the small window it's chosen by ---------------- */
+/** Edited like a part of the window, but kept in the theme's `preview`. `tall` is its shape (.th-box in style.css). */
+const PREVIEW = { id: 'preview', label: 'Preview', sel: '.th-box', tall: 10 / 16, props: ['fill', 'text', 'border', 'radius'] };
+/** Its picture is shown small, so it's kept small. */
+const PREVIEW_PX = 640;
+/** The app's own colours (as in style.css), for what a theme leaves out. */
+const PLAIN = {
+  light: { bg: '#ffffff', panel: '#ffffff', sidebar: '#f7f7f7', border: '#e5e5e5', text: '#171717', muted: '#6b6b6b', accent: '#171717' },
+  dark: { bg: '#0f0f0f', panel: '#181818', sidebar: '#0a0a0a', border: '#2b2b2b', text: '#ededed', muted: '#a3a3a3', accent: '#f5f5f5' },
+};
+const fixedBase = (t) => t?.base === 'light' || t?.base === 'dark';
+
+/** The preview of a theme, or of the app's own look (null). What the theme's `preview` doesn't say comes from the
+ * theme itself, so every theme has one. Values are set one by one: a bad one in an imported file is ignored. */
+function themeBox(t) {
+  const el = document.createElement('span');
+  el.innerHTML = '<span class="th-side"><i></i><i></i><i></i></span><span class="th-name"><b></b><i></i></span>';
+  const p = t?.preview || {}, c = { ...PLAIN[fixedBase(t) ? t.base : resolveTheme(S.settings.theme)], ...(t?.vars || {}) };
+  const side = $('.th-side', el), box = $('.th-name', el), name = $('b', box);
+  el.className = `th-box${p.layout === 'name' ? ' name-only' : ''}`;
+  name.textContent = t ? t.name || 'My theme' : 'None';
+  const paint = (n, fill, or) => {
+    n.style.background = or;
+    let f = null;
+    try { f = fillStyle(fill, PREVIEW.sel); } catch (_) { /* a broken fill: the plain colour stays */ }
+    if (f) n.style.background = f.background;
+    if (f?.base && f.base !== 'transparent') n.style.backgroundColor = f.base;
+  };
+  paint(el, fillReady(p.fill) ? p.fill : t?.parts?.app?.fill, c.bg);
+  const sideFill = t?.parts?.sidebar?.fill;
+  paint(side, sideFill?.type === 'image' ? null : sideFill, sideFill?.type === 'image' ? `color-mix(in srgb, ${c.sidebar} 72%, transparent)` : c.sidebar);
+  paint(box, null, p.box || `color-mix(in srgb, ${c.panel} 82%, transparent)`);
+  el.style.borderColor = p.border || c.border;
+  if (p.radius != null) el.style.borderRadius = `${p.radius}px`;
+  side.style.borderColor = box.style.borderColor = c.border;
+  $$('i', side).forEach((i) => (i.style.background = c.muted));
+  name.style.color = p.text || c.text;
+  name.style.fontFamily = `${p.font || t?.fonts?.sans || 'var(--sans)'}, var(--sans)`;
+  $('i', box).style.background = c.accent;
+  return el;
+}
+/** Whether a fill has something to show yet (a picture may not have been chosen). */
+const fillReady = (f) => !!f && (f.type !== 'image' || !!f.src);
+
+/** While a theme is being edited the window shows the draft, so another can't be chosen until that's done. */
+function lockThemeList() {
+  const pick = $('.th-pick');
+  if (pick) pick.inert = !!TE;
+}
+
+/** Previews that follow the app's light or dark mode are drawn again when it changes. */
+function refreshThemeBoxes() {
+  $$('.th-tile').forEach((tile) => {
+    const t = themeById($('input', tile).value) || null;
+    if (!fixedBase(t)) $('.th-box', tile).replaceWith(themeBox(t));
+  });
 }
 
 /** Applies a theme (or none) to the window. */
@@ -154,14 +297,15 @@ async function loadThemes() {
 /* ---------------- the theme editor (a panel beside the app, so changes show live) ---------------- */
 let TE = null; // { theme (draft), orig, tab, part }
 
-function editTheme(id) {
+async function editTheme(id, tab = 'parts') {
   let t = themeById(id);
   if (!t) return;
   if (t.preset) {
     // presets stay as they are: editing one starts a copy
-    t = { ...JSON.parse(JSON.stringify(t)), id: `t${Date.now().toString(36)}`, name: `${t.name} (mine)`, preset: undefined, fonts: t.fonts || {} };
+    try { t = await withPictures(t); } catch (e) { return toast(String(e), true); }
+    t = { ...t, id: `t${Date.now().toString(36)}`, name: `${t.name} (mine)`, preset: undefined, fonts: t.fonts || {} };
   }
-  TE = { theme: JSON.parse(JSON.stringify(t)), orig: themeById(S.settings.customTheme) || null, tab: 'parts', part: null, isNew: !S.themes.some((x) => x.id === t.id) };
+  TE = { theme: JSON.parse(JSON.stringify(t)), orig: themeById(S.settings.customTheme) || null, tab, part: null, isNew: !S.themes.some((x) => x.id === t.id) };
   TE.theme.vars ||= {};
   TE.theme.fonts ||= {};
   TE.theme.parts ||= {};
@@ -182,6 +326,7 @@ function openThemePanel() {
     $('#app').appendChild(p);
   }
   $('#app').classList.add('theming');
+  lockThemeList();
   renderThemePanel();
   livePreview();
 }
@@ -192,6 +337,7 @@ function closeThemePanel(keep) {
   TE = null;
   $('#theme-panel')?.remove();
   $('#app').classList.remove('theming');
+  lockThemeList();
   stopPick();
   window.dispatchEvent(new Event('resize'));
   if (S.page === 'settings') renderMain();
@@ -200,7 +346,15 @@ function closeThemePanel(keep) {
 let previewTimer = null;
 function livePreview() {
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => TE && applyCustomTheme(TE.theme), 60);
+  previewTimer = setTimeout(() => {
+    if (!TE) return;
+    applyCustomTheme(TE.theme);
+    drawThemeBox();
+  }, 60);
+}
+/** The preview in the editor's Preview tab. */
+function drawThemeBox() {
+  if (TE) $('.tp-preview')?.replaceChildren(themeBox(TE.theme));
 }
 
 function renderThemePanel() {
@@ -213,10 +367,10 @@ function renderThemePanel() {
       <input type="text" class="tp-name" value="${esc(t.name)}" aria-label="Theme name">
       <button class="ghost icon-btn" data-tp="close" title="Close without saving" aria-label="Close">×</button>
     </div>
-    <div class="tp-tabs">${[['colors', 'Colours and type'], ['parts', 'Parts'], ['css', 'CSS']].map(([k, l]) => `<button class="${TE.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+    <div class="tp-tabs">${[['colors', 'Colours and type'], ['parts', 'Parts'], ['css', 'CSS'], ['preview', 'Preview']].map(([k, l]) => `<button class="${TE.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
     <div class="tp-body"></div>
     <div class="tp-foot"><button class="btn" data-tp="pick" title="Click any part of the window to edit it">Pick a part</button><span class="spacer"></span><button class="btn" data-tp="cancel">Cancel</button><button class="btn primary" data-tp="save">Save</button></div>`;
-  $('.tp-name', p).oninput = (e) => (t.name = e.target.value);
+  $('.tp-name', p).oninput = (e) => { t.name = e.target.value; drawThemeBox(); };
   $$('.tp-tabs button', p).forEach((b) => (b.onclick = () => { TE.tab = b.dataset.tab; renderThemePanel(); }));
   $('[data-tp=close]', p).onclick = () => closeThemePanel(false);
   $('[data-tp=cancel]', p).onclick = () => closeThemePanel(false);
@@ -225,6 +379,7 @@ function renderThemePanel() {
   const body = $('.tp-body', p);
   if (TE.tab === 'colors') renderColorsTab(body);
   else if (TE.tab === 'parts') renderPartsTab(body);
+  else if (TE.tab === 'preview') renderPreviewTab(body);
   else renderCssTab(body);
 }
 
@@ -259,12 +414,15 @@ function renderColorsTab(body) {
   for (const [k, label, ph] of [['sans', 'Text', 'Segoe UI Variable'], ['serif', 'Titles', 'Iowan Old Style'], ['mono', 'Code and terminals', 'Cascadia Mono']]) {
     const d = document.createElement('div');
     d.className = 'tp-field';
-    d.innerHTML = `<label>${label}</label><input type="text" placeholder="${ph}" value="${esc(t.fonts[k] ? t.fonts[k].replace(/"/g, '') : '')}" list="font-list">`;
-    $('input', d).oninput = (e) => { const v = e.target.value.trim(); if (v) t.fonts[k] = `"${v.replace(/"/g, '')}"`; else delete t.fonts[k]; livePreview(); };
+    d.innerHTML = FONT_FIELD(label, ph, t.fonts[k]);
+    $('input', d).oninput = (e) => { const v = fontValue(e.target.value); if (v) t.fonts[k] = v; else delete t.fonts[k]; livePreview(); };
     f.appendChild(d);
   }
-  if (!$('#font-list')) document.body.insertAdjacentHTML('beforeend', `<datalist id="font-list">${['Segoe UI Variable Text', 'Segoe UI', 'Bahnschrift', 'Calibri', 'Candara', 'Corbel', 'Georgia', 'Cambria', 'Constantia', 'Palatino Linotype', 'Cascadia Mono', 'Consolas', 'Inter', 'IBM Plex Sans', 'JetBrains Mono'].map((x) => `<option value="${x}">`).join('')}</datalist>`);
+  fontList();
 }
+
+/** Nothing set for a part (or the preview). */
+const blankPart = (s) => !s || !Object.values(s).some((v) => v != null && v !== '');
 
 function renderPartsTab(body) {
   const t = TE.theme;
@@ -283,10 +441,34 @@ function renderPartsTab(body) {
   if (TE.part) requestAnimationFrame(() => $('.tp-part.open', body)?.scrollIntoView({ block: 'nearest' }));
 }
 
+const FONT_FIELD = (label, ph, value) => `<label>${label}</label><input type="text" placeholder="${ph}" value="${esc(value ? value.replace(/"/g, '') : '')}" list="font-list">`;
+const fontValue = (v) => (v.trim() ? `"${v.trim().replace(/"/g, '')}"` : null);
+function fontList() {
+  if (!$('#font-list')) document.body.insertAdjacentHTML('beforeend', `<datalist id="font-list">${['Segoe UI Variable Text', 'Segoe UI', 'Bahnschrift', 'Calibri', 'Candara', 'Corbel', 'Georgia', 'Cambria', 'Constantia', 'Palatino Linotype', 'Cascadia Mono', 'Consolas', 'Inter', 'IBM Plex Sans', 'JetBrains Mono'].map((x) => `<option value="${x}">`).join('')}</datalist>`);
+}
+
+/** How the theme looks in the list in Settings: its background, and the name on it. */
+function renderPreviewTab(body) {
+  const t = TE.theme;
+  const s = (t.preview ||= {});
+  const set = (k, v) => { if (v == null) delete s[k]; else s[k] = v; t.preview = s; drawThemeBox(); };
+  body.innerHTML = `<div class="tp-preview"></div>
+    <p class="muted small" style="margin:0 0 12px">How this theme looks in the list in Settings. The name is the one at the top of this panel. What you leave alone follows the theme.</p>
+    <div class="tp-field"><label>Shows</label><div class="seg">${[['window', 'A small window'], ['name', 'Just the name']].map(([k, l]) => `<button class="${(s.layout || 'window') === k ? 'on' : ''}" data-layout="${k}">${l}</button>`).join('')}</div></div>
+    <div class="tp-field tp-pfont">${FONT_FIELD('Name’s font', 'As the theme’s text', s.font)}</div><div class="tp-pbox"></div><div class="tp-pmore"></div>`;
+  drawThemeBox();
+  fontList();
+  $$('[data-layout]', body).forEach((b) => (b.onclick = () => { set('layout', b.dataset.layout === 'name' ? 'name' : null); renderThemePanel(); }));
+  $('.tp-pfont input', body).oninput = (e) => set('font', fontValue(e.target.value));
+  $('.tp-pbox', body).appendChild(colorField('Box behind the name', s.box, (v) => set('box', v)));
+  renderPartEditor($('.tp-pmore', body), PREVIEW);
+}
+
 function renderPartEditor(box, part) {
   const t = TE.theme;
-  const s = (t.parts[part.id] ||= {});
-  const changed = () => { if (!s.fill && !s.text && !s.border && s.radius == null) delete t.parts[part.id]; else t.parts[part.id] = s; livePreview(); };
+  const store = part === PREVIEW ? t : t.parts;
+  const s = (store[part.id] ||= {});
+  const changed = () => { if (blankPart(s)) delete store[part.id]; else store[part.id] = s; livePreview(); };
   if (part.props.includes('fill') || part.props.includes('color')) {
     const kinds = part.props.includes('fill') ? [['none', 'Default'], ['color', 'Colour'], ['gradient', 'Gradient'], ['image', 'Picture']] : [['none', 'Default'], ['color', 'Colour']];
     const cur = s.fill?.type || 'none';
@@ -308,7 +490,7 @@ function renderPartEditor(box, part) {
     if (s.fill?.type === 'gradient') renderGradient(fbox, s.fill, changed);
     if (s.fill?.type === 'image') renderImageFill(fbox, s.fill, part, changed);
   }
-  if (part.props.includes('text')) box.appendChild(colorField('Text', s.text, (v) => { s.text = v; changed(); }));
+  if (part.props.includes('text')) box.appendChild(colorField(part === PREVIEW ? 'Name' : 'Text', s.text, (v) => { s.text = v; changed(); }));
   if (part.props.includes('border')) box.appendChild(colorField(part.id === 'tab' ? 'Underline' : 'Border', s.border, (v) => { s.border = v; changed(); }));
   if (part.props.includes('radius')) {
     const r = document.createElement('div');
@@ -321,12 +503,12 @@ function renderPartEditor(box, part) {
   const reset = document.createElement('button');
   reset.className = 'ghost small';
   reset.textContent = `Reset ${part.label.toLowerCase()}`;
-  reset.onclick = () => { delete t.parts[part.id]; livePreview(); renderThemePanel(); };
+  reset.onclick = () => { delete store[part.id]; livePreview(); renderThemePanel(); };
   box.appendChild(reset);
 }
 
 function renderGradient(box, f, changed) {
-  const preview = () => { const p = $('.tp-grad-preview', box); if (p) p.style.background = fillCss(f).replace(' !important', '').replace('background: ', '').replace(/;$/, ''); };
+  const preview = () => { const p = $('.tp-grad-preview', box); if (p) p.style.background = fillStyle(f).background; };
   box.innerHTML = `<div class="tp-grad-preview"></div>
     <div class="tp-field"><label>Kind</label><div class="seg">${[['linear', 'Straight'], ['radial', 'Round']].map(([k, l]) => `<button class="${f.kind === k ? 'on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div></div>
     ${f.kind === 'linear' ? `<div class="tp-field"><label>Direction</label><div class="row" style="flex-wrap:nowrap"><input type="range" min="0" max="360" value="${f.angle}" class="tp-angle"><span class="mono small tp-av">${f.angle}°</span></div></div>` : ''}
@@ -352,26 +534,40 @@ function renderGradient(box, f, changed) {
 }
 
 /** Pictures are scaled down and re-encoded on this PC, so a theme file stays small. */
-function readPicture(file) {
+function encodePicture(src, max = 2560) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject('that isn’t a picture this app can show');
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * k);
+      cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      resolve({ src: cv.toDataURL('image/webp', 0.86), w: cv.width, h: cv.height });
+    };
+    img.src = src;
+  });
+}
+function readPicture(file, max) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onerror = () => reject('couldn’t read the picture');
-    fr.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject('that isn’t a picture this app can show');
-      img.onload = () => {
-        const max = 2560;
-        const k = Math.min(1, max / Math.max(img.width, img.height));
-        const cv = document.createElement('canvas');
-        cv.width = Math.round(img.width * k);
-        cv.height = Math.round(img.height * k);
-        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-        resolve({ src: cv.toDataURL('image/webp', 0.86), w: cv.width, h: cv.height });
-      };
-      img.src = fr.result;
-    };
+    fr.onload = () => encodePicture(fr.result, max).then(resolve, reject);
     fr.readAsDataURL(file);
   });
+}
+
+/** A copy of a theme with its pictures inside it. A preset's pictures are files of the app; a copy or an exported
+ * file has to work without them. */
+async function withPictures(t) {
+  const copy = JSON.parse(JSON.stringify(t));
+  const done = {};
+  for (const s of [...Object.values(copy.parts || {}), copy.preview]) {
+    const f = s?.fill;
+    if (f?.type === 'image' && f.src && !f.src.startsWith('data:')) Object.assign(f, (done[f.src] ||= await encodePicture(f.src)));
+  }
+  return copy;
 }
 
 function renderImageFill(box, f, part, changed) {
@@ -386,7 +582,7 @@ function renderImageFill(box, f, part, changed) {
   input.onchange = async () => {
     const file = input.files[0];
     if (!file) return;
-    try { const p = await readPicture(file); f.src = p.src; f.w = p.w; f.h = p.h; changed(); renderThemePanel(); } catch (e) { toast(String(e), true); }
+    try { const p = await readPicture(file, part === PREVIEW ? PREVIEW_PX : undefined); f.src = p.src; f.w = p.w; f.h = p.h; changed(); renderThemePanel(); } catch (e) { toast(String(e), true); }
   };
   if (!f.src) return;
   $$('[data-fit]', box).forEach((b) => (b.onclick = () => { f.fit = b.dataset.fit; changed(); renderThemePanel(); }));
@@ -400,7 +596,7 @@ function renderImageFill(box, f, part, changed) {
   if (crop) {
     const el = document.querySelector(part.sel.split(',')[0]);
     const r = el?.getBoundingClientRect();
-    const aspect = r && r.width && r.height ? r.height / r.width : 0.5;
+    const aspect = part.tall || (r && r.width && r.height ? r.height / r.width : 0.5);
     crop.style.aspectRatio = `${1 / Math.max(0.12, Math.min(aspect, 3))}`;
     const im = $('.tp-crop-img', crop);
     const draw = () => { im.style.background = `url("${f.src}") ${f.x ?? 50}% ${f.y ?? 50}% / ${f.fit === 'part' ? partSize(f, part.sel) : 'cover'} no-repeat`; };
@@ -443,7 +639,8 @@ async function renderCssTab(body) {
 async function saveThemeDraft() {
   const t = TE.theme;
   t.name = (t.name || '').trim() || 'My theme';
-  for (const [k, s] of Object.entries(t.parts)) if (!s || (!s.fill && !s.text && !s.border && s.radius == null)) delete t.parts[k];
+  for (const [k, s] of Object.entries(t.parts)) if (blankPart(s)) delete t.parts[k];
+  if (blankPart(t.preview)) delete t.preview;
   try {
     await invoke('save_theme', { theme: t });
   } catch (e) { return toast(String(e), true); }
@@ -513,42 +710,67 @@ function stopPick() {
 
 /* ---------------- the Themes card in the app settings ---------------- */
 function themesCard() {
-  const cur = S.settings.customTheme || '';
+  const cur = () => themeById(S.settings.customTheme) || null;
   const mine = S.themes || [];
-  const t = themeById(cur);
   const el = document.createElement('div');
   el.className = 'card';
   el.innerHTML = `<h3>Custom theme</h3>
-    <div class="set-row"><div><div>Theme</div><div class="muted small">Restyle any part: colours, gradients, pictures, fonts, or your own CSS.</div></div>
-      <div class="set-ctl"><select data-theme-pick><option value="">None</option>
-        <optgroup label="Presets">${PRESETS.map((p) => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>
-        ${mine.length ? `<optgroup label="Yours">${mine.map((p) => `<option value="${esc(p.id)}" ${cur === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
-      </select></div></div>
-    <div class="row" style="margin-top:8px">
+    <div class="muted small">Restyle any part: colours, gradients, pictures, fonts, or your own CSS.</div>
+    <div class="th-pick" role="radiogroup" aria-label="Theme"></div>
+    <div class="row" style="margin-top:16px">
       <button class="btn small" data-th="new">New theme</button>
-      <button class="btn small" data-th="edit" ${t ? '' : 'disabled'}>${t?.preset ? 'Edit a copy' : 'Edit'}</button>
+      <button class="btn small" data-th="edit"></button>
+      <button class="btn small" data-th="preview">Customise preview</button>
       <button class="btn small" data-th="import">Import…</button>
-      <button class="btn small" data-th="export" ${t ? '' : 'disabled'}>Export…</button>
+      <button class="btn small" data-th="export">Export…</button>
       <span class="spacer"></span>
-      <button class="ghost small danger-text" data-th="delete" ${t && !t.preset ? '' : 'disabled'}>Delete</button>
+      <button class="ghost small danger-text" data-th="delete">Delete</button>
       <input type="file" accept=".json,.css,application/json,text/css" hidden>
     </div>`;
-  $('[data-theme-pick]', el).onchange = (e) => {
-    setSettings({ customTheme: e.target.value || null });
-    applyCustomTheme(themeById(e.target.value) || null);
-    renderMain();
+  // the buttons act on the chosen theme; the list stays as it is while you go through it
+  const sync = () => {
+    const t = cur();
+    $('[data-th=edit]', el).textContent = t?.preset ? 'Edit a copy' : 'Edit';
+    for (const k of ['edit', 'preview', 'export']) $(`[data-th=${k}]`, el).disabled = !t;
+    $('[data-th=preview]', el).title = t?.preset ? 'Opens a copy: presets themselves don’t change' : '';
+    $('[data-th=delete]', el).disabled = !t || !!t.preset;
   };
+  const tile = (t) => {
+    const l = document.createElement('label');
+    l.className = 'th-tile';
+    l.title = t ? t.name : 'The app’s own look';
+    l.innerHTML = '<input type="radio" name="custom-theme">';
+    const r = $('input', l);
+    r.value = t?.id || '';
+    r.checked = (cur()?.id || '') === r.value;
+    r.onchange = () => {
+      setSettings({ customTheme: r.value || null });
+      applyCustomTheme(cur());
+      sync();
+    };
+    l.appendChild(themeBox(t));
+    return l;
+  };
+  const pick = $('.th-pick', el);
+  pick.inert = !!TE;
+  for (const [label, list] of [['Presets', [null, ...PRESETS]], ['Yours', mine]]) {
+    if (!list.length) continue;
+    pick.insertAdjacentHTML('beforeend', `<div class="th-label">${label}</div><div class="th-grid"></div>`);
+    pick.lastChild.append(...list.map(tile));
+  }
+  sync();
   const on = (k, f) => ($(`[data-th=${k}]`, el).onclick = f);
   on('new', newTheme);
-  on('edit', () => editTheme(cur));
-  on('export', () => exportTheme(t));
-  on('delete', () => confirmBox(`Delete ${t.name}?`, 'The theme file is removed from this PC. Exported copies are kept.', 'Delete', async () => {
+  on('edit', () => editTheme(cur().id));
+  on('preview', () => editTheme(cur().id, 'preview'));
+  on('export', () => exportTheme(cur()));
+  on('delete', () => { const t = cur(); confirmBox(`Delete ${t.name}?`, 'The theme file is removed from this PC. Exported copies are kept.', 'Delete', async () => {
     await invoke('delete_theme', { id: t.id });
     await loadThemesList();
     setSettings({ customTheme: null });
     applyCustomTheme(null);
     renderMain();
-  }));
+  }); });
   const input = $('input[type=file]', el);
   on('import', () => input.click());
   input.onchange = () => importTheme(input.files[0]);
@@ -556,9 +778,9 @@ function themesCard() {
 }
 
 async function exportTheme(t) {
-  const { preset, ...clean } = t;
   const name = `${(t.name || 'theme').replace(/[^\w -]+/g, '').trim() || 'theme'}.apogee-theme.json`;
   try {
+    const { preset, ...clean } = await withPictures(t);
     const p = await invoke('save_text_as', { title: 'Export the theme', name, text: JSON.stringify({ ...clean, apogeeTheme: 1 }, null, 2), extension: 'json' });
     if (p) toast(`Exported to ${p.split(/[\\/]/).pop()}`);
   } catch (e) { toast(String(e), true); }
@@ -577,6 +799,7 @@ function importTheme(file) {
       try { t = JSON.parse(text); } catch (_) { return toast('That file isn’t a theme (not JSON or CSS)', true); }
       if (!t || typeof t !== 'object' || (!t.vars && !t.parts && !t.css)) return toast('That file isn’t an Apogee theme', true);
       t = { ...blankTheme(), ...t, id: `t${Date.now().toString(36)}`, vars: t.vars || {}, parts: t.parts || {}, fonts: t.fonts || {} };
+      if (typeof t.preview !== 'object') delete t.preview;
       delete t.preset;
       delete t.satelliteTheme;
       delete t.apogeeTheme;

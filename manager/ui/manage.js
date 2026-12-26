@@ -63,6 +63,7 @@ function manageRefresh(fp) {
   if (!c?.root || S.selected !== fp || S.page) return;
   if (c.tab === 'ioverview') renderMaint(fp);
   if (c.tab === 'backups') renderBackups(fp);
+  if (c.tab === 'mods') renderMods(fp);
   if (c.tab === 'schedules') renderSchedules(fp);
   if (c.tab === 'alerts') renderAlerts(fp, true);
 }
@@ -88,11 +89,13 @@ async function waitStopped(fp, id, secs = 180) {
 function manageInstanceTabs(c, x) {
   const t = [];
   if (isRust(x) && has(c, 'players')) t.push(['players', 'Players']);
+  if (hasMods(c, x)) t.push(['mods', 'Mods']);
   if (has(c, 'backups')) t.push(['backups', 'Backups']);
   if (has(c, 'schedules')) t.push(['schedules', 'Schedules']);
   return t;
 }
-const manageViewsHtml = () => ['players', 'backups', 'schedules', 'alerts'].map((v) => `<div class="view" data-view="${v}"><div class="scroll"><div class="v-${v}"></div></div></div>`).join('');
+const manageViewsHtml = () => ['players', 'backups', 'schedules', 'alerts'].map((v) => `<div class="view" data-view="${v}"><div class="scroll"><div class="v-${v}"></div></div></div>`).join('')
+  + '<div class="view" data-view="mods"><div class="scroll"><div class="v-mods"></div></div><div class="fm-drop" hidden><div class="fm-drop-card">Drop to add to the plugins</div></div></div>';
 
 /** A tab of these was opened. */
 function manageShowTab(fp, tab) {
@@ -101,6 +104,7 @@ function manageShowTab(fp, tab) {
   if (tab === 'schedules') loadSchedules(fp);
   if (tab === 'alerts') loadAlerts(fp);
   if (tab === 'ioverview') renderMaint(fp);
+  modsShowTab(fp, tab);
   const c = S.conn[fp];
   if (c) {
     clearInterval(c.playersTimer);
@@ -821,7 +825,7 @@ function renderPlayersList(fp) {
   if (!instUp(c, id)) { box.innerHTML = '<p class="muted small" style="margin:0">Start the server to see who’s on it.</p>'; bans.innerHTML = '<p class="muted small" style="margin:0">Bans show while it runs.</p>'; return; }
   if (p.err) { box.innerHTML = `<p class="danger-text small" style="margin:0">${esc(p.err)}</p>`; return; }
   if (!p.list) { box.innerHTML = '<p class="muted small" style="margin:0">Loading…</p>'; return; }
-  box.innerHTML = p.list.length ? `<table class="tbl"><thead><tr><th>Name</th><th>Steam ID</th><th class="num-c">Ping</th><th class="num-c">On for</th><th></th></tr></thead><tbody>${p.list.map((pl, n) => `<tr data-n="${n}"><td><b></b></td><td class="mono small muted">${esc(pl.steam_id)}</td><td class="num-c mono small">${pl.ping ?? '–'}</td><td class="num-c small">${pl.connected_secs != null ? fmtDur(pl.connected_secs) : '–'}</td><td class="acts"><button class="ghost small" data-p="kick">Kick</button><button class="ghost small danger-text" data-p="ban">Ban</button><button class="ghost small" data-p="role">Role…</button></td></tr>`).join('')}</tbody></table>`
+  box.innerHTML = p.list.length ? `<table class="tbl"><thead><tr><th>Name</th><th class="num-c">Ping</th><th class="num-c">On for</th><th></th></tr></thead><tbody>${p.list.map((pl, n) => `<tr data-n="${n}"><td><b></b><div class="muted small mono">${esc(pl.steam_id)}</div></td><td class="num-c mono small">${pl.ping ?? '–'}</td><td class="num-c small">${pl.connected_secs != null ? fmtDur(pl.connected_secs) : '–'}</td><td class="acts"><button class="ghost small" data-p="kick">Kick</button><button class="ghost small danger-text" data-p="ban">Ban</button><button class="ghost small" data-p="role">Role…</button></td></tr>`).join('')}</tbody></table>`
     : '<p class="muted small" style="margin:0">Nobody’s on right now.</p>';
   $$('tr[data-n]', box).forEach((tr) => {
     const pl = p.list[Number(tr.dataset.n)];

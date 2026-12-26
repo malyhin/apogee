@@ -203,7 +203,7 @@ pub(crate) const STEAMCMD_URL: &str = "https://steamcdn-a.akamaihd.net/client/in
 /// FERRITE_RCON_* variables, as for the Ferrite package), and prints the log to the console.
 const RUST_START_SH: &str = r#"#!/usr/bin/env bash
 # Starts the Rust dedicated server with the settings in server.env. Written by Satellite: edit server.env, not this.
-# Arguments given to it come last, so they win: Satellite passes each instance's ports that way.
+# The ports are the ones set for the instance in Apogee; server.env's count when this is run without Satellite.
 cd "$(dirname "$0")" || exit 1
 if [ -f server.env ]; then set -a; . ./server.env; set +a; fi
 export LD_LIBRARY_PATH="$PWD/RustDedicated_Data/Plugins/x86_64:$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -212,7 +212,7 @@ exec ./RustDedicated -batchmode -nographics -logfile /dev/stdout \
   +server.identity "${SERVER_IDENTITY:-satellite}" \
   +server.hostname "${SERVER_HOSTNAME:-Rust on Satellite}" \
   +server.description "${SERVER_DESCRIPTION:-}" \
-  +server.port "${SERVER_PORT:-28015}" +server.queryport "${SERVER_QUERYPORT:-28017}" \
+  +server.port "${SATELLITE_PORT_GAME:-${SERVER_PORT:-28015}}" +server.queryport "${SATELLITE_PORT_QUERY:-${SERVER_QUERYPORT:-28017}}" \
   +server.maxplayers "${SERVER_MAXPLAYERS:-10}" \
   +server.level "Procedural Map" +server.worldsize "${SERVER_WORLDSIZE:-3500}" +server.seed "${SERVER_SEED:-12345}" \
   +rcon.web 1 +rcon.ip "${FERRITE_RCON_IP:-127.0.0.1}" +rcon.port "${FERRITE_RCON_PORT:-28016}" \
@@ -224,7 +224,9 @@ fn rust_server_env() -> String {
     let seed: u32 = rand::random::<u32>() % 2_000_000_000;
     format!(
         "# Rust server settings, read by start.sh each time the server starts.\n\
-         SERVER_HOSTNAME=\"Rust on Satellite\"\nSERVER_DESCRIPTION=\"\"\nSERVER_PORT=28015\nSERVER_QUERYPORT=28017\n\
+         SERVER_HOSTNAME=\"Rust on Satellite\"\nSERVER_DESCRIPTION=\"\"\n\
+         # Apogee starts the server with the ports in the instance's settings; these are for running start.sh by hand\n\
+         SERVER_PORT=28015\nSERVER_QUERYPORT=28017\n\
          SERVER_MAXPLAYERS=10\nSERVER_WORLDSIZE=3500\nSERVER_SEED={seed}\n\
          # the save folder: server/<identity> next to RustDedicated\nSERVER_IDENTITY=satellite\n\
          # anything else for the command line, e.g. +server.pve true\nSERVER_EXTRA_ARGS=\"\"\n"
@@ -234,6 +236,37 @@ fn rust_server_env() -> String {
 /// True if `dir` holds the native (x86-64) Rust server.
 pub fn is_native_rust(dir: &Path) -> bool {
     dir.join("RustDedicated").is_file()
+}
+
+/// How start.sh gave the server its ports up to Apogee 1.0.2 (and how Ferrite's does), and how it has to. The
+/// instance's ports came after them, and Rust takes the first ones.
+const PORTS_IN_START_SH: [(&str, &str); 4] = [
+    (r#"+server.port "${SERVER_PORT:-28015}""#, r#"+server.port "${SATELLITE_PORT_GAME:-${SERVER_PORT:-28015}}""#),
+    (r#"+server.queryport "${SERVER_QUERYPORT:-28017}""#, r#"+server.queryport "${SATELLITE_PORT_QUERY:-${SERVER_QUERYPORT:-28017}}""#),
+    (r#"+server.port "$PORT""#, r#"+server.port "${SATELLITE_PORT_GAME:-$PORT}""#),
+    (
+        "# Arguments given to it come last, so they win: Satellite passes each instance's ports that way.",
+        "# The ports are the ones set for the instance in Apogee; server.env's count when this is run without Satellite.",
+    ),
+];
+
+/// Has an earlier start.sh use the instance's ports; everything else in it stays as it is. Answers what to tell the
+/// owner, if anything. Runs with the server's user's access: it's their file.
+pub fn use_instance_ports(dir: &Path, port: u16) -> anyhow::Result<Option<String>> {
+    let start = dir.join("start.sh");
+    match std::fs::symlink_metadata(&start) {
+        Ok(md) if md.is_file() && md.len() < 256 * 1024 => {}
+        _ => return Ok(None),
+    }
+    let text = std::fs::read_to_string(&start)?;
+    let new = PORTS_IN_START_SH.iter().fold(text.clone(), |t, (old, new)| t.replace(old, new));
+    if new != text {
+        crate::mods::write_whole(&start, new.as_bytes())?;
+        return Ok(Some(format!("start.sh now uses the ports set in Apogee (game port {port}), not server.env's")));
+    }
+    // one the owner wrote: theirs to change
+    let other = |l: &str| !l.trim_start().starts_with('#') && l.contains("+server.port") && !l.contains("SATELLITE_PORT_GAME") && !l.contains(&format!("+server.port {port}"));
+    Ok(text.lines().any(other).then(|| format!("start.sh gives the server a +server.port of its own, so the port set in Apogee ({port}) isn't used: put \"${{SATELLITE_PORT_GAME}}\" there")))
 }
 
 /// Writes start.sh and server.env next to RustDedicated, unless they're already there. Returns whether
@@ -493,6 +526,39 @@ mod tests {
         prepare_native_rust(&dir, 0, 0).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("server.env")).unwrap(), "SERVER_PORT=1");
         assert!(std::fs::read_to_string(dir.join("start.sh")).unwrap().contains("rcon.ip"));
+        // the one written now needs no changes
+        assert_eq!(use_instance_ports(&dir, 28115).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn earlier_start_scripts_use_the_instances_ports() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("satellite-ports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = dir.join("start.sh");
+        let read = || std::fs::read_to_string(&start).unwrap();
+        // none: nothing to do
+        assert_eq!(use_instance_ports(&dir, 28115).unwrap(), None);
+        // what 1.0.2 wrote becomes what's written now, and an owner's own lines stay
+        let old = PORTS_IN_START_SH.iter().fold(RUST_START_SH.to_string(), |t, (old, new)| t.replace(new, old));
+        assert!(old.contains(r#"+server.port "${SERVER_PORT:-28015}" +server.queryport "${SERVER_QUERYPORT:-28017}""#));
+        std::fs::write(&start, format!("{old}# mine\n")).unwrap();
+        std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(use_instance_ports(&dir, 28115).unwrap().unwrap().contains("28115"));
+        assert_eq!(read(), format!("{RUST_START_SH}# mine\n"));
+        assert_eq!(std::fs::metadata(&start).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(use_instance_ports(&dir, 28115).unwrap(), None);
+        // Ferrite's
+        std::fs::write(&start, "ARGS=(+server.port \"$PORT\" +fps.limit 60)\n").unwrap();
+        assert!(use_instance_ports(&dir, 28115).unwrap().is_some());
+        assert_eq!(read(), "ARGS=(+server.port \"${SATELLITE_PORT_GAME:-$PORT}\" +fps.limit 60)\n");
+        // one with a port written in: left alone, and said when it's another one
+        std::fs::write(&start, "./RustDedicated +server.port 28015 \"$@\"\n").unwrap();
+        assert!(use_instance_ports(&dir, 28115).unwrap().unwrap().contains("of its own"));
+        assert_eq!(use_instance_ports(&dir, 28015).unwrap(), None);
+        assert_eq!(read(), "./RustDedicated +server.port 28015 \"$@\"\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

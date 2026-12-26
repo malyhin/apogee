@@ -246,12 +246,24 @@ impl Server {
             (u, true) => Some(pty::lookup_user(u)?),
             _ => None,
         };
+        if let Some(port) = games::port_of(&spec, "game").filter(|_| games::is_rust(&spec.game) && self.pid().is_none()) {
+            let dir = std::path::Path::new(&spec.dir);
+            match crate::mods::owner(self).and_then(|ids| crate::mods::as_user(ids, || crate::setup::use_instance_ports(dir, port))) {
+                Ok(Some(l)) => self.note(&l),
+                Ok(None) => {}
+                Err(e) => self.note(&format!("couldn't check that start.sh uses the instance's ports: {e}")),
+            }
+        }
         let mut inner = self.inner.lock().unwrap();
         if inner.pid.is_some() {
             anyhow::bail!("{} is already running", spec.name);
         }
-        let mut cmd = tokio::process::Command::new(&spec.command[0]);
-        cmd.args(&spec.command[1..]).args(games::extra_args(&spec)).current_dir(&spec.dir);
+        // with Carbon, when it's installed and on
+        let modded = crate::mods::launch_command(&spec);
+        let command = modded.as_ref().unwrap_or(&spec.command);
+        let mut cmd = tokio::process::Command::new(&command[0]);
+        let ports = games::extra_args(&spec);
+        cmd.args(games::own_args(&command[1..], &ports)).args(ports).current_dir(&spec.dir);
         for (k, v) in games::port_env(&spec) {
             cmd.env(k, v);
         }
@@ -275,7 +287,7 @@ impl Server {
         let ready_now = ready_line.is_none();
         self.set_state(if ready_now { ServerState::Running } else { ServerState::Starting }, Some(pid), None);
         let ports = spec.ports.iter().map(|p| format!("{} {}", p.name, p.port)).collect::<Vec<_>>().join(", ");
-        self.note(&format!("started {} (pid {pid}){}", spec.name, if ports.is_empty() { String::new() } else { format!(", ports: {ports}") }));
+        self.note(&format!("started {}{} (pid {pid}){}", spec.name, if modded.is_some() { " with Carbon" } else { "" }, if ports.is_empty() { String::new() } else { format!(", ports: {ports}") }));
         if let Some(l) = limits_note.or_else(|| crate::limits::groups().and(crate::limits::describe(&spec.limits))) {
             self.note(&l);
         }
