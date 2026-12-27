@@ -28,7 +28,7 @@ const RUN: &str = "/run/satellite/sandbox";
 /// In a range systemd documents as unused; far from people's and containers' numbers.
 const UID_BASE: u32 = 1_900_000_000;
 const SLOTS: u32 = 1000;
-const TABLE: &str = "satellite_sandbox";
+pub const TABLE: &str = "satellite_sandbox";
 /// How long a server has to save and stop when the agent went away.
 const STOP_SECS: u64 = 90;
 

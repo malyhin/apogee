@@ -91,21 +91,38 @@ The script only installs the agent:
 At the end it shows the device's **name**, two Latin words such as *Aquila Ferox* (made from its key, so it's
 always the same for that device), and the **pairing code**. Everything else happens in the manager.
 
-`sudo bash server/install.sh --uninstall` removes it. Running the install again keeps the setup, the pairings and the
-account.
+`sudo satellite-agent uninstall` removes it, and so does `sudo bash server/install.sh --uninstall`. Running the install
+again keeps the setup, the pairings and the account.
 
 | command on the device | does |
 |---|---|
 | `sudo satellite-agent code` | the device's name and the current pairing code |
-| `sudo satellite-agent pair` | a new pairing code (15 minutes), to add another manager |
-| `sudo satellite-agent status` | name, device ID, mode, paired managers, account, server |
+| `sudo satellite-agent new-code [MINUTES]` | a new pairing code (15 minutes, unless you say), to add another manager; `pair` is the same |
+| `sudo satellite-agent status` | name, device ID, version, whether it runs, mode, paired managers, account, servers |
+| `satellite-agent check-update` | looks for a newer release |
+| `sudo satellite-agent update` | installs the newest release ([more](#agent-updates)) |
+| `sudo satellite-agent start`, `stop`, `restart` | the agent, and its servers with it: they save and stop first. After `stop` it starts again with the device |
+| `sudo satellite-agent logs` | the agent's log, the last 200 lines; `logs -f` follows it |
 | `sudo -k satellite-agent allow-full` | allows full-system mode, for one setup within 15 minutes (`-k` has sudo ask for the password) |
 | `sudo satellite-agent reset-setup` | forgets the mode and server choice; the next manager to connect sets it up again. Coming from server-only mode, managers have to pair again too |
 | `sudo satellite-agent forget-managers` | unpairs every manager, and ends their connections |
 | `sudo satellite-agent forget-manager ID` | the same for one of them (`status` lists them) |
 | `sudo satellite-agent allow-addresses RANGE [VLAN]` | server-only mode: which addresses sandboxed servers may have, like `192.168.88.21-192.168.88.29`; without a range it lists them, `none` forgets them |
 | `sudo satellite-agent reset-account` | deletes the account; the next pairing creates a new one |
-| `journalctl -u satellite-agent -f` | the agent's log |
+| `sudo satellite-agent reset-all` | deletes everything the agent was told or remembers, and starts over |
+| `sudo satellite-agent uninstall` | removes the agent; `--purge` deletes its settings too |
+
+`update`, `reset-all` and `uninstall` ask before they do anything; in a script, `-y` answers yes.
+
+**What `reset-all` deletes:** the access mode, paired managers, the account, the list of servers, schedules, alerts and
+webhooks, the addresses allowed for sandboxes, the history, the console logs and the audit log. The device also gets a
+new key, and with it a new two-word name: remove the old one in Apogee and add it again with the code shown. The port
+stays. To only choose the mode and the server again, use `reset-setup`.
+
+**What stays**, also with `uninstall --purge`: the servers' folders with their backups, and what's in the trash. If
+backups or a trash are in the agent's own folder (`/var/lib/satellite`), it says so and leaves them there. A server that
+was on the device is added again as *Rust already on the device* or *Another program*. A firewall rule the installer
+added to `ufw` stays too.
 
 ## The Windows manager
 
@@ -410,7 +427,9 @@ Carbon's console commands (`c.grant`, `c.group`…) for now.
 Agents update themselves from signed builds: from the GitHub release (the device downloads it) or sent by the
 manager (for devices without internet: the PC downloads the release and sends it). Check from the device's
 Settings → Agent updates; the repository releases come from is built into release builds, or set in the app's
-Settings → Updates. The manager reconnects by itself once the new agent is up. Only builds signed with the release key (`server/keys/update.pub`) are
+Settings → Updates. The manager reconnects by itself once the new agent is up. On the device itself,
+`satellite-agent check-update` looks for one and `sudo satellite-agent update` installs it, from the repository the agent
+was built for, with the same checks. Only builds signed with the release key (`server/keys/update.pub`) are
 installed, and never one older than what's there. The new agent must run on the device before it replaces the old one, and if it then fails to start
 five times within five minutes, the device goes back to the previous agent by itself. Installing the agent once
 with this version of server/install.sh sets this up (it adds small services: one installs a checked update, one rolls

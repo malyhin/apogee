@@ -15,8 +15,8 @@
   (with the code shown on the device). Full-system mode also has to be allowed on the device itself, with
   `sudo -k satellite-agent allow-full`: sudo asks for the password there, and the manager never sees it. That counts for
   one setup, within 15 minutes. After setup the agent refuses every setup operation; only
-  `sudo satellite-agent reset-setup` on the device reopens it. In server-only mode the agent runs as an ordinary
-  user, with `NoNewPrivileges` and a read-only system.
+  `sudo satellite-agent reset-setup` (or `reset-all`, which forgets everything else too) on the device reopens it. In
+  server-only mode the agent runs as an ordinary user, with `NoNewPrivileges` and a read-only system.
 - **A hacked game server**, when it runs in a [sandbox](#the-sandbox): it reaches its own folder and the internet, not
   the rest of the device or your network.
 - **Tricks in folders the server's user can change.** With full access the agent is root, and works in folders where an

@@ -412,7 +412,7 @@ pub fn apply(setup: &Setup, config_path: &Path, listen: &str, state: &State) -> 
 
 /// Makes a state folder that was someone else's root's again: a fresh copy, so nothing they still have open or left
 /// in it (links, say) is part of it.
-fn take_back(dir: &Path) -> anyhow::Result<()> {
+pub(crate) fn take_back(dir: &Path) -> anyhow::Result<()> {
     if crate::own::owner_of(&dir.canonicalize()?).is_none() {
         return Ok(());
     }
@@ -455,15 +455,26 @@ pub fn reset(config_path: &Path, listen: &str, state: &State) -> anyhow::Result<
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?.map(|u| u.name).unwrap_or_default();
         crate::instances::only_as(&state.dir, &user)?;
     }
-    std::fs::write(config_path, config_text(listen, &state.dir, None))?;
+    open_again(config_path, listen, &state.dir)?;
     state.audit("local", "setup reset");
     if unit {
-        let exe = std::env::current_exe()?;
-        std::fs::write(UNIT_PATH, unit_text(&exe, config_path, "root", None))?;
-        crate::update::install_units(&exe, config_path, &state.dir)?;
         let _ = std::process::Command::new("systemctl").args(["start", "satellite-agent"]).status();
     }
     Ok(whose.is_some())
+}
+
+/// Settings that wait for setup, and the service as root again. The caller has stopped the agent, and starts it.
+pub(crate) fn open_again(config_path: &Path, listen: &str, state_dir: &Path) -> anyhow::Result<()> {
+    if let Some(p) = config_path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    std::fs::write(config_path, config_text(listen, state_dir, None))?;
+    if Path::new(UNIT_PATH).exists() {
+        let exe = std::env::current_exe()?;
+        std::fs::write(UNIT_PATH, unit_text(&exe, config_path, "root", None))?;
+        crate::update::install_units(&exe, config_path, state_dir)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

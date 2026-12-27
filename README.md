@@ -53,6 +53,32 @@ cargo build --release
 
 Everything else, from setup options to updating and building, is in the **[guide](docs/GUIDE.md)**.
 
+## Commands on the device
+
+Run them in a terminal on the device (or over SSH). `satellite-agent help` lists them all.
+
+| command | does |
+|---|---|
+| **Pairing** | |
+| `sudo satellite-agent code` | shows the device's name and the current pairing code |
+| `sudo satellite-agent new-code` | a new pairing code, for 15 minutes (`new-code 60`: for an hour) |
+| `sudo satellite-agent status` | the version, whether it runs, the mode, paired managers, the account and the servers |
+| `sudo satellite-agent forget-manager ID` | unpairs one manager (`status` lists them); `forget-managers` unpairs all |
+| `sudo satellite-agent reset-account` | deletes the account; the next manager to pair creates a new one |
+| **Updates** | |
+| `satellite-agent check-update` | looks for a newer release |
+| `sudo satellite-agent update` | installs it, once its signature is checked |
+| **The agent** | |
+| `sudo satellite-agent restart` | restarts the agent and its servers, which save first; also `stop` and `start` |
+| `sudo satellite-agent logs` | the agent's log (`logs -f` follows it) |
+| **Starting over** | |
+| `sudo satellite-agent reset-setup` | back to the setup: choose the access mode and the server again |
+| `sudo satellite-agent reset-all` | deletes **all** settings, pairings, the account and the history, and shows a new code, as if just installed |
+| `sudo satellite-agent uninstall` | removes the agent; with `--purge` its settings too |
+
+The game servers' files and backups always stay. `update`, `reset-all` and `uninstall` ask first; `-y` skips the
+question.
+
 ## Folder structure
 
 ```
@@ -60,7 +86,8 @@ apogee/
 ├── server/                     Satellite, what runs on the device
 │   ├── agent/                  satellite-agent, the program on the device
 │   │   └── src/                main (commands, service), conn (each manager's connection),
-│   │                           instances (the list of servers), server (one server on a
+│   │                           service (updating, resetting and removing the agent from its
+│   │                           command line), instances (the list of servers), server (one server on a
 │   │                           terminal), games (game types and ports), peer (device-to-
 │   │                           device transfers), limits (cgroups), history and logs (stats
 │   │                           and consoles kept on disk), files and fileops (the file manager),

@@ -58,10 +58,10 @@ pub struct RconConfig {
     pub port: u16,
 }
 
-fn default_listen() -> String {
+pub fn default_listen() -> String {
     format!("0.0.0.0:{}", satellite_proto::DEFAULT_PORT)
 }
-fn default_state() -> PathBuf {
+pub fn default_state() -> PathBuf {
     PathBuf::from("/var/lib/satellite")
 }
 fn default_server_name() -> String {

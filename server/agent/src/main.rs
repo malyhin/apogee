@@ -28,6 +28,7 @@ mod reach;
 mod sandbox;
 mod schedule;
 mod server;
+mod service;
 mod setup;
 mod state;
 mod stats;
@@ -87,11 +88,21 @@ fn os_name() -> String {
 
 const USAGE: &str = "satellite-agent [--config FILE] COMMAND
 
-Commands:
-  run               run the agent (what the systemd service does)
-  pair [MINUTES]    open pairing: prints a one-time code to type into the manager (default 15 minutes)
+The agent:
+  status            show the agent, paired managers, accounts and servers
+  check-update      look for a newer release
+  update            install the newest release, once its signature is checked (-y: don't ask)
+  start, stop, restart
+                    the agent and, with it, its servers (they save first)
+  logs              show the agent's log (-f: follow it)
+  reset-all         delete all settings and start over, as if just installed; the servers' files stay (-y: don't ask)
+  uninstall         remove the agent; the servers' files stay (--purge: its settings go too; -y: don't ask)
+  version
+
+Pairing and access:
   code              show the current pairing code, if pairing is open
-  status            show paired managers, accounts and settings
+  new-code [MINUTES]
+                    open pairing: prints a new one-time code to type into the manager (default 15 minutes; also: pair)
   forget-manager ID unpair one manager, by its name or the ID that status shows
   forget-managers   unpair every manager (they'll need a new pairing code)
   reset-account     delete the account; the next manager to pair creates a new one
@@ -100,12 +111,14 @@ Commands:
   reset-setup       go back to setup (mode, server) in the manager; the agent runs as root again
   allow-addresses   which addresses sandboxed servers may have, in server-only mode:
                     allow-addresses 192.168.88.21-192.168.88.29 [VLAN]; without a range: list them; none: forget them
+
+Used by the services and install.sh:
+  run               run the agent (what the systemd service does)
   print-unit USER   print the systemd unit (used by install.sh)
   install-units     write the services that install updates and roll back a failed one (install.sh, as root)
   apply-update      install a checked update the agent left (run by satellite-agent-update.service, as root)
   sandbox-helper    start a sandboxed server for the agent (run by satellite-sandbox@.service, as root)
   sandbox-init      the first program in a sandbox: becomes the server
-  version
 
 The config file defaults to /etc/satellite/agent.toml (or $SATELLITE_CONFIG).";
 
@@ -140,9 +153,13 @@ fn main() {
         std::process::exit(1);
     }
     let result = (|| -> anyhow::Result<()> {
+        // (some of these are for when the settings can't be read, too)
+        if let Some(r) = service::command(&cmd, args.get(1..).unwrap_or_default(), &config_path) {
+            return r;
+        }
         let cfg = Config::load(&config_path)?;
         // these only touch the agent's state, so not as root: in server-only mode that folder is the server's user's
-        if ["pair", "code", "status", "forget-manager", "forget-managers", "reset-account"].contains(&cmd.as_str()) && cfg.state_dir.exists() {
+        if ["pair", "new-code", "code", "status", "forget-manager", "forget-managers", "reset-account"].contains(&cmd.as_str()) && cfg.state_dir.exists() {
             own::become_owner(&cfg.state_dir.canonicalize()?)?;
         }
         match cmd.as_str() {
@@ -181,29 +198,23 @@ fn main() {
                 }
                 Ok(())
             }
-            "pair" => {
+            "pair" | "new-code" => {
                 let minutes = args.get(1).and_then(|m| m.parse().ok()).unwrap_or(15);
                 let p = state.new_pairing(minutes)?;
-                let id = Identity::load_or_create(&cfg.state_dir, "satellite-device")?;
-                println!("Device: {}   (ID {})", satellite_proto::words::device_words(&id.fingerprint), satellite_proto::short_fp(&id.fingerprint));
-                println!("Pairing code: {}   (valid for {minutes} minutes, for one manager)", p.code);
+                service::show_code(&cfg.state_dir, Some((&p.code, &format!("{minutes} minutes, for one manager"))))?;
                 println!("In the manager, choose the device and type this code.");
                 Ok(())
             }
             "code" => {
-                let id = Identity::load_or_create(&cfg.state_dir, "satellite-device")?;
-                println!("Device: {}   (ID {})", satellite_proto::words::device_words(&id.fingerprint), satellite_proto::short_fp(&id.fingerprint));
-                match state.pairing() {
-                    Some(p) => println!("Pairing code: {}   (valid for another {} minutes)", p.code, p.expires_unix.saturating_sub(state::now()) / 60),
-                    None => println!("Pairing isn't open. Run:  sudo satellite-agent pair"),
-                }
-                Ok(())
+                let open = state.pairing().map(|p| (p.code, format!("another {} minutes", p.expires_unix.saturating_sub(state::now()) / 60)));
+                service::show_code(&cfg.state_dir, open.as_ref().map(|(code, valid)| (code.as_str(), valid.as_str())))
             }
             "status" => {
                 let id = Identity::load_or_create(&cfg.state_dir, "satellite-device")?;
                 let words = satellite_proto::words::device_words(&id.fingerprint);
                 println!("device      {}   (ID {})", cfg.name.clone().unwrap_or_else(|| words.clone()), satellite_proto::short_fp(&id.fingerprint));
                 println!("name        {words}");
+                println!("agent       {}, {}", env!("CARGO_PKG_VERSION"), service::state_text());
                 println!("mode        {}", mode_text(cfg.mode));
                 println!("listening   {}", cfg.listen);
                 for m in state.managers() {

@@ -216,8 +216,9 @@ pub fn apply(config: &Path, state_dir: &Path) -> anyhow::Result<()> {
     let _ = crate::own::remove(&dir, "satellite-agent");
     match r {
         Ok((from, to)) => {
-            std::fs::write(sys.join("installed"), serde_json::json!({ "from": from, "to": to, "at": crate::state::now() }).to_string())?;
+            // (first: it was about the update before)
             let _ = std::fs::remove_file(sys.join("rolled-back"));
+            std::fs::write(sys.join("installed"), serde_json::json!({ "from": from, "to": to, "at": crate::state::now() }).to_string())?;
             println!("updated the agent from {from} to {to}; restarting it");
             let _ = std::process::Command::new("systemctl").args(["restart", "satellite-agent"]).status();
             Ok(())

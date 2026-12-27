@@ -46,7 +46,8 @@ die() { printf '\033[31m!! %s\033[0m\n' "$*"; exit 1; }
 # terminal at all (a script running this), the suggested answer is taken.
 yesno() {
   local a='' d=$2
-  { read -r -p "$1 [$( [ "$d" = y ] && echo Y/n || echo y/N )]: " a < /dev/tty; } 2>/dev/null || { a=$d; echo "$1: ${d/y/yes}" | sed 's/: n$/: no/'; }
+  # (the question goes to the terminal by itself: read -p would write it where the errors go, which is nowhere here)
+  { printf '%s [%s]: ' "$1" "$( [ "$d" = y ] && echo Y/n || echo y/N )" > /dev/tty && read -r a < /dev/tty; } 2>/dev/null || { a=$d; echo "$1: ${d/y/yes}" | sed 's/: n$/: no/'; }
   a=${a:-$d}; [[ $a =~ ^[Yy] ]]
 }
 # downloads a URL to a file, with curl or wget
@@ -97,7 +98,13 @@ if [ "${1:-}" = --uninstall ]; then
   systemctl daemon-reload
   rm -f /run/satellite/sandbox.sock /run/satellite/lock /run/satellite/locks/*; rmdir /run/satellite/{sandbox,locks} /run/satellite 2>/dev/null
   command -v nft >/dev/null && nft delete table inet satellite_sandbox 2>/dev/null
-  if yesno "Also delete its settings and identity ($ETC, $STATE)? Managers would have to pair again" n; then rm -rf "$ETC" "$STATE" "$STATE-system"; fi
+  if yesno "Also delete its settings and identity ($ETC, $STATE)? Managers would have to pair again" n; then
+    rm -rf "$ETC" "$STATE-system"
+    # backups of servers and the trash can be in there too: those are only deleted when they're empty
+    find "$STATE" -mindepth 1 -maxdepth 1 ! -name backups ! -name trash -exec rm -rf {} + 2>/dev/null
+    rmdir "$STATE/backups" "$STATE/trash" "$STATE" 2>/dev/null
+    [ -d "$STATE" ] && echo "Kept in $STATE: $(ls "$STATE" | tr '\n' ' ')"
+  fi
   echo "Removed. Game servers and their files are untouched."
   exit 0
 fi
