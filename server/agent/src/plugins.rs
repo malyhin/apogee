@@ -341,8 +341,7 @@ fn timespan_ms(t: &str) -> f64 {
 /// path, config, previous, state, errors?, … }], live }. `live`: whether the running server was asked; the states
 /// (loaded, failed, unloaded, waiting) are only known then.
 pub async fn list(s: &Arc<Server>, files: &Files) -> anyhow::Result<Value> {
-    need_carbon(s)?;
-    let dir = s.dir();
+    let dir = need_carbon(s)?;
     let shown = Files { mode: files.mode, root: files.root.clone(), trash_fallback: files.trash_fallback.clone() };
     let mut plugins = on_disk(owner(s)?, move || {
         let mut v = vec![];
@@ -397,10 +396,9 @@ async fn load_now(s: &Server, file: &str) {
 
 /// Adds what was uploaded into `from`. { added: [{ file, title, version, from, off }], refused: [{ file, why }] }.
 pub async fn add(s: &Arc<Server>, files: &Files, from: &str) -> anyhow::Result<Value> {
-    need_carbon(s)?;
-    let dir = s.dir();
+    let dir = need_carbon(s)?;
     let from = files.resolve(from, true)?;
-    let inbox = dir.canonicalize()?.join(INBOX);
+    let inbox = s.dir().canonicalize()?.join(INBOX);
     if from.parent() != Some(inbox.as_path()) || !from.is_dir() {
         anyhow::bail!("plugins are uploaded into a folder in {INBOX} first");
     }
@@ -430,9 +428,9 @@ pub async fn add(s: &Arc<Server>, files: &Files, from: &str) -> anyhow::Result<V
 
 /// See `Op::PluginAction`. "remove" answers { items: [{ from, to }] }, to undo it.
 pub async fn action(s: &Arc<Server>, files: &Files, file: &str, action: &str) -> anyhow::Result<Value> {
-    need_carbon(s)?;
+    let dir = need_carbon(s)?;
     check_file(file)?;
-    let (dir, ids) = (s.dir(), owner(s)?);
+    let ids = owner(s)?;
     let (d, f) = (dir.clone(), file.to_string());
     let (path, on, name, by_itself) = on_disk(ids, move || {
         let (path, on) = find(&d, &f).ok_or_else(|| anyhow::anyhow!("there's no plugin {f} any more"))?;

@@ -314,36 +314,6 @@ async fn close_terminal(app: State<'_, App>, fingerprint: String, id: u32) -> R<
     Ok(())
 }
 
-/// A file picker on this PC (for packages to upload).
-#[tauri::command]
-async fn pick_file(handle: AppHandle, title: String, extensions: Vec<String>) -> R<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
-    let exts: Vec<&str> = extensions.iter().map(String::as_str).collect();
-    let mut d = handle.dialog().file().set_title(&title);
-    if !exts.is_empty() {
-        d = d.add_filter("Package", &exts);
-    }
-    let picked = tauri::async_runtime::spawn_blocking(move || d.blocking_pick_file()).await.map_err(err)?;
-    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()))
-}
-
-#[derive(Serialize)]
-struct LocalFile {
-    path: String,
-    name: String,
-    size: u64,
-}
-
-#[tauri::command]
-fn local_file_info(path: String) -> R<LocalFile> {
-    let md = std::fs::metadata(&path).map_err(err)?;
-    if !md.is_file() {
-        return Err("that's a folder, not a file".into());
-    }
-    let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok(LocalFile { path, name, size: md.len() })
-}
-
 /// Sends a file from this PC to the device; progress arrives as "upload-progress" events {fp, upload, sent, total}.
 #[tauri::command]
 async fn upload_file(handle: AppHandle, app: State<'_, App>, fingerprint: String, local: String, remote: String, upload: String) -> R<String> {
@@ -926,8 +896,6 @@ fn main() {
             terminal_input,
             terminal_resize,
             close_terminal,
-            pick_file,
-            local_file_info,
             upload_file,
             upload_items,
             download_items,

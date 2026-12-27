@@ -1,7 +1,7 @@
 /* Instances: game types, an instance's settings, and making, copying and moving instances.
    An instance is one game server on a device: its own folder, command, ports and console. */
 
-/** Game types the manager knows. The device checks the same rules (crates/agent/src/games.rs). */
+/** Game types the manager knows. The device checks the same rules (server/agent/src/games.rs). */
 const RUST_PORTS = [
   { name: 'game', proto: 'udp', port: 28015 },
   { name: 'rcon', proto: 'tcp', port: 28016 },
@@ -9,14 +9,16 @@ const RUST_PORTS = [
   { name: 'app', proto: 'tcp', port: 28082 },
 ];
 const GAMES = {
-  'rust-ferrite': { label: 'Rust (Ferrite)', arch: 'aarch64', archLabel: 'ARM64', ports: RUST_PORTS, fixedPorts: true, install: 'package', command: './start.sh', ready: 'Server startup complete', help: 'Rust on ARM, from the Ferrite package made by build.sh on your PC.' },
-  rust: { label: 'Rust', arch: 'x86_64', archLabel: 'x86-64', ports: RUST_PORTS, fixedPorts: true, install: 'steam', command: './start.sh', ready: 'Server startup complete', help: 'The official Rust server, downloaded from Steam (about 10 GB).' },
-  custom: { label: 'Another program', arch: null, ports: [{ name: 'game', proto: 'udp', port: 27015 }], fixedPorts: false, install: null, command: '', ready: '', help: 'Any server started with a command.' },
+  rust: { label: 'Rust', ports: RUST_PORTS, fixedPorts: true, install: 'steam', command: './start.sh', ready: 'Server startup complete', help: 'The official Rust server, downloaded from Steam (about 10 GB).' },
+  custom: { label: 'Another program', ports: [{ name: 'game', proto: 'udp', port: 27015 }], fixedPorts: false, install: null, command: '', ready: '', help: 'Any server started with a command.' },
 };
 const gameLabel = (g) => GAMES[g]?.label || g || 'Server';
-const archName = (a) => (/^(aarch64|arm)/i.test(a || '') ? 'ARM64' : /x86_64|amd64/i.test(a || '') ? 'x86-64' : a || '?');
-/** Games this device can run. */
-const gamesFor = (arch) => Object.entries(GAMES).filter(([, g]) => !g.arch || g.arch === arch);
+/** Rust's branch with a server for ARM. Once the normal game has one, ARM needs nothing of its own here. */
+const ARM_BRANCH = 'new-engine-release';
+/** Whether a branch of Rust can run on this device: on ARM only the new engine's have a server for it. */
+const branchRuns = (c, name) => !isArm(c.info) || /^new-engine/.test(name);
+/** Games this device can run (an agent from before Rust ran on ARM can't there). */
+const gamesFor = (c) => Object.entries(GAMES).filter(([k]) => k !== 'rust' || !isArm(c.info) || has(c, 'rust_arm'));
 const slugify = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'server';
 const parentDir = (p) => p.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
 const splitCommand = (cmd) => (cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map((x) => x.replace(/^["']|["']$/g, ''));
@@ -518,9 +520,9 @@ async function deleteInstance(fp, id) {
 }
 
 /** Options for a branch picker: the normal game first, then staging, then the newest. Ones with a password can't be used. */
-function branchOptions(list, cur) {
+function branchOptions(c, list, cur) {
   const rank = (b) => (b.name === 'public' ? 0 : b.name === 'staging' ? 1 : 2);
-  const l = list.filter((b) => !b.password).sort((a, b) => rank(a) - rank(b) || (b.updated_unix || 0) - (a.updated_unix || 0));
+  const l = list.filter((b) => !b.password && branchRuns(c, b.name)).sort((a, b) => rank(a) - rank(b) || (b.updated_unix || 0) - (a.updated_unix || 0));
   if (!l.some((b) => b.name === cur)) l.push({ name: cur });
   return l.map((b) => `<option value="${esc(b.name)}" ${b.name === cur ? 'selected' : ''}>${esc(b.name)}${b.name === 'public' ? ' · the normal game' : b.description ? ` · ${esc(b.description)}` : ''}${b.updated_unix ? ` · ${new Date(b.updated_unix * 1000).toLocaleDateString()}` : ''}</option>`).join('');
 }
@@ -529,10 +531,10 @@ function branchOptions(list, cur) {
 async function newInstanceDialog(fp, prefill = null) {
   const c = S.conn[fp];
   const full = c.info.mode === 'full';
-  const games = gamesFor(c.arch || c.info.arch);
+  const games = gamesFor(c);
   let users = [];
   if (full) { try { users = await req(fp, { op: 'list_users' }, true); } catch (_) {} }
-  const f = prefill ? { ...prefill } : { game: games[0][0], source: 'install', pkg: null, nameTouched: false, idTouched: false, locTouched: false, dirTouched: false, runAs: users[0]?.name || '' };
+  const f = prefill ? { ...prefill } : { game: games[0][0], source: 'install', branch: isArm(c.info) ? ARM_BRANCH : 'public', nameTouched: false, idTouched: false, locTouched: false, dirTouched: false, runAs: users[0]?.name || '' };
   const home = () => users.find((u) => u.name === f.runAs)?.home;
   if (!prefill) {
     f.name = freeName(c, gameLabel(f.game));
@@ -562,20 +564,18 @@ async function newInstanceDialog(fp, prefill = null) {
   };
   const render = () => {
     const g = GAMES[f.game];
-    const installs = g.install === 'package' ? 'Send the package from this PC and unpack it' : g.install === 'steam' ? 'Download it from Steam on the device' : null;
     body.innerHTML = `
       <div class="form2">
         <div><label class="field" style="margin-top:0">Name</label><input type="text" class="n-name" maxlength="60" value="${esc(f.name)}"></div>
         <div><label class="field" style="margin-top:0">Game</label><select class="n-game">${games.map(([k, v]) => `<option value="${k}" ${k === f.game ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
       </div>
       <p class="muted small" style="margin:8px 0 0">${esc(g.help)}</p>
-      ${installs ? `<div class="options compact" style="margin-top:12px">
-          <button class="option ${f.source === 'install' ? 'on' : ''}" data-src="install"><b>Install</b><span>${esc(installs)}</span></button>
-          <button class="option ${f.source === 'existing' ? 'on' : ''}" data-src="existing"><b>Already on the device</b><span>A folder with ${g.install === 'package' ? 'start.sh' : 'RustDedicated or start.sh'} in it.</span></button>
+      ${g.install ? `<div class="options compact" style="margin-top:12px">
+          <button class="option ${f.source === 'install' ? 'on' : ''}" data-src="install"><b>Install</b><span>Download it from Steam on the device</span></button>
+          <button class="option ${f.source === 'existing' ? 'on' : ''}" data-src="existing"><b>Already on the device</b><span>A folder with RustDedicated or start.sh in it.</span></button>
         </div>` : ''}
-      ${g.install === 'package' && f.source === 'install' ? `<div class="row" style="margin-top:12px"><button class="btn small" data-pkg>Choose the package…</button><span class="mono small">${f.pkg ? `${esc(f.pkg.name)} · ${fmtBytes(f.pkg.size)}` : '<span class="muted">ferrite-arm64.tar.gz</span>'}</span></div>` : ''}
       ${picksBranch() ? `<label class="field">Branch</label>
-        <div class="row" style="flex-wrap:nowrap"><select class="n-branch">${branchOptions(f.branches || [{ name: 'public' }], f.branch || 'public')}</select><button class="btn" data-branches ${f.branchesBusy ? 'disabled' : ''}>${f.branchesBusy ? 'Asking Steam…' : f.branches ? 'Refresh' : 'Show all branches'}</button></div>
+        <div class="row" style="flex-wrap:nowrap"><select class="n-branch">${branchOptions(c, f.branches || [{ name: f.branch }], f.branch)}</select><button class="btn" data-branches ${f.branchesBusy ? 'disabled' : ''}>${f.branchesBusy ? 'Asking Steam…' : f.branches ? 'Refresh' : 'Show all branches'}</button></div>
         <div class="muted small n-branch-note ${f.branchesErr ? 'bad' : ''}" style="margin-top:6px">${esc(f.branchesErr || (f.branches ? 'Players need the same branch of the game to join.' : ''))}</div>` : ''}
       <div class="form2">
         <div><label class="field">Identity</label><input type="text" class="n-id mono" maxlength="40" value="${esc(f.identity)}" spellcheck="false" autocapitalize="off"></div>
@@ -636,11 +636,6 @@ async function newInstanceDialog(fp, prefill = null) {
     if (brs) brs.onclick = () => loadBranches();
     if (u) u.onchange = () => { f.runAs = u.value; if (!f.locTouched) { f.loc = defaultLocation(c, home()); const l = $('.n-loc', body); if (l) l.value = f.loc; } idNote(); iso?.render(); };
     $$('[data-src]', body).forEach((b) => (b.onclick = () => { keep(); f.source = b.dataset.src; render(); }));
-    const pick = $('[data-pkg]', body);
-    if (pick) pick.onclick = async () => {
-      const p = await invoke('pick_file', { title: 'The Ferrite ARM64 package', extensions: ['gz', 'tgz'] });
-      if (p) { keep(); f.pkg = await invoke('local_file_info', { path: p }); render(); }
-    };
     idNote();
   };
   // the branches Steam offers, asked once per device while the app runs
@@ -692,19 +687,18 @@ async function newInstanceDialog(fp, prefill = null) {
     if (bad.length) return err(bad[0]);
     if (iso?.bad()) return err(iso.bad());
     if (!g.install && !f.cmd) return err('The command is needed.');
-    if (g.install === 'package' && f.source === 'install' && !f.pkg) return err('Choose the package first.');
     const spec = {
       id: f.identity, name, game: f.game, dir, command: g.install ? [g.command] : splitCommand(f.cmd), run_as: runAs,
       autostart: !!f.autostart, restart_on_crash: f.crash !== false, ready_line: (g.install ? g.ready : f.ready) || null, ports: ports.get(), description: null,
-      branch: picksBranch() && f.branch !== 'public' ? f.branch || '' : '', update_on_start: f.game === 'rust' && !!f.updateOnStart,
+      branch: picksBranch() && f.branch !== 'public' ? f.branch : '', update_on_start: f.game === 'rust' && !!f.updateOnStart,
       ...(iso ? iso.get() : {}),
     };
     f.iso = iso?.get();
     if (g.install && f.source === 'install') {
-      // downloading or unpacking takes a while: it goes on in the background, with its own progress
+      // downloading takes a while: it goes on in the background, with its own progress
       f.ports = spec.ports;
       m.close();
-      const t = startInstall(fp, { name, identity: f.identity, dir, runAs, game: f.game, pkg: f.pkg, spec, form: f });
+      const t = startInstall(fp, { name, identity: f.identity, dir, runAs, game: f.game, spec, form: f });
       showTask(t.key);
       return;
     }
@@ -726,9 +720,9 @@ async function newInstanceDialog(fp, prefill = null) {
 
 /* ---------------- installs, in the background ---------------- */
 /*
- * A new instance that has to be installed first (a package sent from this PC, or a download from Steam) runs as a
- * task: it goes on while you do other things. Its progress shows in the sidebar and on the device's overview;
- * clicking either opens it, with one line by default and the whole log when expanded.
+ * A new instance that has to be installed first (a download from Steam) runs as a task: it goes on while you do
+ * other things. Its progress shows in the sidebar and on the device's overview; clicking either opens it, with one
+ * line by default and the whole log when expanded.
  */
 S.tasks = {};
 let taskSeq = 0;
@@ -752,7 +746,6 @@ function taskLog(t, text) {
 async function runInstall(t) {
   const { fp, plan } = t;
   const c = S.conn[fp];
-  const g = GAMES[plan.game];
   const step = (phase) => { t.phase = phase; t.progress = null; taskLog(t, phase); taskChanged(t, true); };
   const follow = (job) => new Promise((resolve, reject) => {
     t.job = job;
@@ -764,33 +757,10 @@ async function runInstall(t) {
     });
   });
   try {
-    if (g.install === 'package') {
-      const parent = parentDir(plan.dir);
-      await req(fp, { op: 'make_dir', path: parent }, true);
-      const remote = `${parent.replace(/\/+$/, '')}/${plan.pkg.name}`;
-      step(`Sending ${plan.pkg.name} (${fmtBytes(plan.pkg.size)})`);
-      const up = `u${Date.now()}`;
-      let lastPct = -1;
-      c.uploads[up] = ({ sent, total }) => {
-        t.progress = sent / total;
-        t.line = `Sending: ${fmtBytes(sent)} of ${fmtBytes(total)}`;
-        // the log gets a line every 5 %
-        const pct = Math.floor(t.progress * 20);
-        if (pct !== lastPct) { lastPct = pct; taskLog(t, t.line); }
-        taskChanged(t);
-      };
-      await invoke('upload_file', { fingerprint: fp, local: plan.pkg.path, remote, upload: up });
-      delete c.uploads[up];
-      step('Checked. Unpacking on the device');
-      const { job } = await req(fp, { op: 'install_package', archive: remote, dest_parent: parent, user: plan.runAs, delete_archive: true, name: baseName(plan.dir) }, true);
-      const r = await follow(job);
-      if (!r.has_start_sh) throw `It unpacked into ${plan.dir}, but there's no start.sh in it: is it the ferrite-arm64 package from build.sh?`;
-    } else {
-      const branch = plan.spec.branch || '';
-      step(`Downloading Rust${branch ? ` (${branch})` : ''} from Steam on the device`);
-      const { job } = await req(fp, { op: 'install_rust_server', dir: plan.dir, user: plan.runAs, branch }, true);
-      await follow(job);
-    }
+    const branch = plan.spec.branch || '';
+    step(`Downloading Rust${branch ? ` (${branch})` : ''} from Steam on the device`);
+    const { job } = await req(fp, { op: 'install_rust_server', dir: plan.dir, user: plan.runAs, branch }, true);
+    await follow(job);
     step('Adding the instance');
     const r = await req(fp, { op: 'create_instance', spec: plan.spec }, true);
     t.state = 'done';
@@ -970,13 +940,13 @@ function addrsOf(fp) {
 async function transferDialog(fp, id, move) {
   const c = S.conn[fp];
   const x = instOf(c, id);
-  const need = GAMES[x.game]?.arch;
   const targets = S.devices.known.filter((d) => d.fingerprint !== fp).map((d) => {
     const t = S.conn[d.fingerprint];
     let why = null;
     if (!t) why = 'not connected: connect to it first';
     else if (!t.info.setup_done) why = 'not set up yet';
-    else if (need && (t.arch || t.info.arch) !== need) why = `a ${archName(t.arch || t.info.arch)} device; ${gameLabel(x.game)} needs ${archName(need)}`;
+    else if (!gamesFor(t).some(([k]) => k === x.game)) why = 'its agent has to be updated first';
+    else if (x.game === 'rust' && !branchRuns(t, x.branch || 'public')) why = `an ARM device: Rust needs the ${ARM_BRANCH} branch there`;
     return { d, t, why };
   });
   const verb = move ? 'Move' : 'Copy';

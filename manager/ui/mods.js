@@ -1,5 +1,5 @@
-// The Mods tab of a Rust server (x86-64): Carbon (installing, updating, removing it), its plugins (dropped onto the
-// tab), and its settings. The device does the work: see "Mods" in docs/AGENT-API.md.
+// The Mods tab of a Rust server: Carbon (installing, updating, removing it), its plugins (dropped onto the tab), and
+// its settings. The device does the work: see "Mods" in docs/AGENT-API.md.
 
 const hasMods = (c, x) => !!x && x.game === 'rust' && has(c, 'mods');
 const modsOf = (c, id) => ((c.mods = c.mods || {})[id] = c.mods[id] || {});
@@ -135,7 +135,7 @@ function carbonCard(c, x, m) {
     return `<div class="card"><h3>Carbon</h3>
       <p style="margin:0 0 8px">Plugins for this server: kits, teleports, new game modes and more.</p>
       <p class="muted small" style="margin:0 0 12px">Carbon is a free modding framework by its community (carbonmod.gg). It runs most Oxide plugins too, and lists the server as modded.</p>
-      ${s.oxide ? `<div class="note">Oxide is installed here, and the two can’t run together. To switch: delete the <span class="mono">Oxide.*.dll</span> files in <span class="mono">RustDedicated_Data/Managed</span>, run a game update (it puts the game’s own files back), then install Carbon.</div>`
+      ${s.oxide && s.engine !== 'ferrite' ? `<div class="note">Oxide is installed here, and the two can’t run together. To switch: delete the <span class="mono">Oxide.*.dll</span> files in <span class="mono">RustDedicated_Data/Managed</span>, run a game update (it puts the game’s own files back), then install Carbon.</div>`
         : s.problem ? `<div class="note">Carbon can’t be installed here: ${esc(s.problem)}.</div>`
         : `<button class="btn primary" data-act="install" ${b ? 'disabled' : ''}>Install Carbon…</button>`}
       ${busy}</div>`;
@@ -175,7 +175,7 @@ async function installMods(fp, id) {
   const first = !m.status?.framework;
   const update = m.check?.update_available;
   const a = await modsDialog(c, x, first ? 'Install Carbon?' : update ? `Update Carbon to ${m.check.latest}?` : 'Reinstall Carbon?',
-    first ? 'The newest build for this server’s branch, downloaded from Carbon’s GitHub releases (about 21 MB).' : 'Downloads the newest build and replaces Carbon’s own files. Plugins, their data and all settings stay.', first ? 'Install' : update ? 'Update' : 'Reinstall');
+    first ? 'The newest build for this server’s branch, downloaded from Carbon’s GitHub releases.' : 'Downloads the newest build and replaces Carbon’s own files. Plugins, their data and all settings stay.', first ? 'Install' : update ? 'Update' : 'Reinstall');
   if (!a) return;
   try {
     const r = await runJob(fp, { op: 'mods_install', instance: id, backup_first: a.backup }, `Installing Carbon on ${x.name}`, { busy: { id, what: first ? 'Installing Carbon' : 'Updating Carbon' }, open: () => select(fp, id).then(() => goTab(fp, 'mods')) });

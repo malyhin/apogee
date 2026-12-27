@@ -215,16 +215,6 @@ impl Conn {
             // signed builds only, and only newer ones
             Op::AgentUpdateCheck { .. } | Op::AgentUpdateDownload { .. } => Ok(()),
             Op::AgentUpdateInstall { path, .. } if std::path::Path::new(path) == std::path::Path::new(EARLY_UPDATE) => Ok(()),
-            Op::MakeDir { path } => {
-                // (one that's there is fine: nothing happens then)
-                let p = self.files().resolve_new_tree(path)?;
-                if p.is_dir() { Ok(()) } else { crate::setup::place_for_setup(&p) }
-            }
-            Op::InstallPackage { archive, dest_parent, user, .. } => {
-                user_ok(user)?;
-                crate::setup::place_for_setup(&self.files().resolve(archive, true)?)?;
-                crate::setup::place_for_setup(&self.files().resolve_new_tree(dest_parent)?)
-            }
             Op::InstallRustServer { dir, user, .. } => {
                 user_ok(user)?;
                 crate::setup::place_for_setup(&self.files().resolve_new_tree(dir)?)
@@ -233,16 +223,12 @@ impl Conn {
         }
     }
 
-    /// Until setup is finished, only packages (and a new agent, whose signature is checked) can be sent.
+    /// Until setup is finished, only a new agent (whose signature is checked) can be sent.
     fn before_setup_only_here(&self, dest: &std::path::Path) -> anyhow::Result<()> {
-        if self.agent.cfg.mode.is_some() || dest == std::path::Path::new(EARLY_UPDATE) {
-            return Ok(());
+        if self.agent.cfg.mode.is_none() && dest != std::path::Path::new(EARLY_UPDATE) {
+            anyhow::bail!("finish setup first");
         }
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if !(name.ends_with(".tar.gz") || name.ends_with(".tgz")) || dest.exists() && !dest.is_file() {
-            anyhow::bail!("until setup is finished, only a server package (.tar.gz) can be sent");
-        }
-        crate::setup::place_for_setup(dest)
+        Ok(())
     }
 
     fn close(&mut self) {
@@ -909,7 +895,6 @@ impl Conn {
                 self.steam_user(&user)?;
                 self.spawn_task(move |emit| async move {
                     let emit = &*emit;
-                    crate::setup::need_x86()?;
                     let steam = crate::steam::prepare(&user, &emit).await?;
                     emit(JobEvent { line: Some("Asking Steam for its branches".into()), ..Default::default() });
                     Ok(serde_json::json!({ "branches": crate::steam::branches(&steam).await? }))
@@ -992,8 +977,8 @@ impl Conn {
                 let s = self.server(&instance)?;
                 crate::mods::can_install(&s).await?;
                 self.state().audit(&who, &format!("installing Carbon in {}", s.id));
-                let state_dir = self.agent.cfg.state_dir.clone();
-                self.spawn_task(move |emit| async move { crate::mods::install(&s, &state_dir, backup_first, emit).await })
+                let (files, state_dir) = (self.files(), self.agent.cfg.state_dir.clone());
+                self.spawn_task(move |emit| async move { crate::mods::install(&s, files, &state_dir, backup_first, emit).await })
             }
             Op::ModsRemove { instance, everything, backup_first } => {
                 let s = self.server(&instance)?;
@@ -1071,11 +1056,6 @@ impl Conn {
                 self.require_setup()?;
                 if token.len() < 32 {
                     anyhow::bail!("bad token");
-                }
-                if let Some(a) = crate::games::required_arch(&spec.game) {
-                    if a != std::env::consts::ARCH {
-                        anyhow::bail!("{} needs {a}; this device is {}", spec.game, std::env::consts::ARCH);
-                    }
                 }
                 crate::games::check_ports(&spec.ports)?;
                 // said now, not when all of it has arrived
@@ -1202,37 +1182,6 @@ impl Conn {
                 let r = crate::setup::fix_page_size()?;
                 self.state().audit(&who, "switched to the 4 KB page kernel");
                 r
-            }
-            Op::InstallPackage { archive, dest_parent, user, delete_archive, name } => {
-                // server-only mode: only for the agent's own user (the one everything runs as there)
-                if self.agent.cfg.mode == Some(Mode::Server) && nix::unistd::User::from_name(&user)?.map(|u| u.uid) != Some(nix::unistd::geteuid()) {
-                    anyhow::bail!("in server-only mode, packages are installed for the server's own user");
-                }
-                if let Some(n) = &name {
-                    if n.is_empty() || n.contains('/') || n == "." || n == ".." {
-                        anyhow::bail!("bad folder name {n:?}");
-                    }
-                }
-                let archive = self.files().resolve(&archive, true)?;
-                let dest = self.files().resolve_new_tree(&dest_parent)?;
-                let id = self.next_job;
-                self.next_job += 1;
-                let tx = self.tx.clone();
-                self.state().audit(&who, &format!("installing {} into {}", archive.display(), dest.display()));
-                tokio::spawn(async move {
-                    let t2 = tx.clone();
-                    let emit = move |mut e: JobEvent| {
-                        e.id = id;
-                        let _ = t2.try_send(Frame::Msg(Msg::Event { ev: Event::Job(e) }));
-                    };
-                    let r = crate::setup::install_package(archive, dest, user, delete_archive, name, emit).await;
-                    let ev = match r {
-                        Ok(v) => JobEvent { id, done: true, ok: true, result: Some(v), ..Default::default() },
-                        Err(e) => JobEvent { id, done: true, ok: false, line: Some(e.to_string()), ..Default::default() },
-                    };
-                    let _ = tx.send(Frame::Msg(Msg::Event { ev: Event::Job(ev) })).await;
-                });
-                serde_json::json!({ "job": id })
             }
             Op::InstallRustServer { dir, user, branch } => {
                 self.steam_user(&user)?;

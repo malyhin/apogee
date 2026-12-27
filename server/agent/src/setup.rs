@@ -1,5 +1,5 @@
-//! First-time setup, driven from a manager after pairing: choose the access mode, install a server package, and
-//! write the agent's settings. Afterwards the agent restarts in the chosen mode, and setup is closed: re-opening it
+//! First-time setup, driven from a manager after pairing: choose the access mode, install a server, and write the
+//! agent's settings. Afterwards the agent restarts in the chosen mode, and setup is closed: re-opening it
 //! needs `sudo satellite-agent reset-setup` on the device.
 //!
 //! Full-system mode also needs the device's own say-so: `sudo satellite-agent allow-full`, which counts for one setup
@@ -9,7 +9,6 @@
 use crate::state::State;
 use satellite_proto::{JobEvent, Mode, Setup, UserInfo};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub const UNIT_PATH: &str = "/etc/systemd/system/satellite-agent.service";
 
@@ -91,7 +90,8 @@ pub fn page_size() -> u64 {
     (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(0) as u64
 }
 
-/// Raspberry Pi: some default kernels use 16 KB pages, on which Ferrite hangs; kernel8.img uses 4 KB.
+/// Raspberry Pi: some default kernels use 16 KB pages, on which Steam's library for ARM doesn't load (it's made for
+/// 4 KB ones), so neither SteamCMD nor the Rust server runs; kernel8.img uses 4 KB.
 pub fn fix_page_size() -> anyhow::Result<serde_json::Value> {
     if page_size() == 4096 {
         return Ok(serde_json::json!({ "changed": false, "reboot_needed": false, "msg": "already on 4 KB pages" }));
@@ -151,92 +151,15 @@ pub fn place_for_setup(p: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Unpacks a .tar.gz into `dest_parent` as `user`'s files; `emit` gets progress. Returns the folder it made.
-pub async fn install_package(archive: PathBuf, dest_parent: PathBuf, user: String, delete_archive: bool, name: Option<String>, emit: impl Fn(JobEvent)) -> anyhow::Result<serde_json::Value> {
-    let (uid, gid) = owner_ids(&user)?;
-    if uid == 0 {
-        anyhow::bail!("the server's files must not belong to root");
-    }
-    let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
-    line(format!("Checking {}", archive.display()));
-    let whose = Some((uid, gid));
-    // opened here: the server's user, who unpacks it, may not reach it
-    let open = || crate::own::as_owner(archive.parent().unwrap_or(Path::new("/")), || std::fs::File::open(&archive));
-    // the folder the archive unpacks into (its first entry)
-    let list = tokio::process::Command::new("tar").args(["-t", "-z", "-f", "-"]).stdin(open()?).output().await?;
-    if !list.status.success() {
-        anyhow::bail!("not a readable .tar.gz: {}", String::from_utf8_lossy(&list.stderr).trim());
-    }
-    let names = String::from_utf8_lossy(&list.stdout);
-    let total = names.lines().count().max(1);
-    let top = names.lines().next().unwrap_or("").split('/').next().unwrap_or("").to_string();
-    if top.is_empty() || top == ".." || top.starts_with('/') || names.lines().any(|n| n.starts_with('/') || n.split('/').any(|c| c == "..")) {
-        anyhow::bail!("the archive has unsafe paths");
-    }
-    let dest = dest_parent.join(name.as_deref().unwrap_or(&top));
-    let there = std::fs::symlink_metadata(&dest).is_ok();
-    if name.is_some() && there {
-        anyhow::bail!("{} already exists: choose another name", dest.display());
-    }
-    line(format!("{total} files, unpacking into {}", dest.display()));
-    crate::own::folder_for(&dest_parent, (uid, gid))?;
-    // a new one is unpacked next to its place first, into a folder made for the server's user, and then renamed;
-    // over one that's there, straight into it. Either way that user does it, not root.
-    let unpack_into = if there { dest_parent.clone() } else { dest_parent.join(format!(".satellite-unpack-{:08x}", rand::random::<u32>())) };
-    crate::own::make_dirs(&unpack_into, whose)?;
-
-    let mut cmd = tokio::process::Command::new("tar");
-    crate::own::command_as(&mut cmd, whose);
-    let mut child = cmd
-        .args(["-x", "-z", "-v", "-f", "-", "--no-same-owner"])
-        .stdin(open()?)
-        .current_dir(&unpack_into)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let out = child.stdout.take().unwrap();
-    let mut rd = tokio::io::BufReader::new(out);
-    let mut n = 0usize;
-    let mut last = Instant::now();
-    let mut buf = String::new();
-    use tokio::io::AsyncBufReadExt;
-    while rd.read_line(&mut buf).await? > 0 {
-        n += 1;
-        if last.elapsed() > Duration::from_millis(400) {
-            emit(JobEvent { line: None, progress: Some(n as f32 / total as f32), ..Default::default() });
-            last = Instant::now();
-        }
-        buf.clear();
-    }
-    let st = child.wait_with_output().await?;
-    if !st.status.success() {
-        if !there {
-            let _ = crate::files::remove_tree(&unpack_into);
-        }
-        anyhow::bail!("unpacking failed: {}", String::from_utf8_lossy(&st.stderr).lines().last().unwrap_or(""));
-    }
-    if !there {
-        let moved = crate::own::rename(&unpack_into.join(&top), &dest);
-        let _ = crate::files::remove_tree(&unpack_into);
-        moved?;
-    }
-    line(format!("Unpacked {n} files, as {user}"));
-    if delete_archive {
-        let _ = crate::files::remove_tree(&archive);
-        line("Removed the uploaded archive".into());
-    }
-    let (has_start, maps) = crate::own::as_user((uid, gid), || (dest.join("start.sh").exists(), find_maps(&dest)));
-    Ok(serde_json::json!({ "dir": dest, "has_start_sh": has_start, "maps": maps }))
-}
-
-// ---------------- the official Rust server on x86-64 (SteamCMD) ----------------
+// ---------------- the official Rust server (SteamCMD) ----------------
 
 /// Rust's dedicated server on Steam.
 pub(crate) const RUST_APP_ID: &str = "258550";
-pub(crate) const STEAMCMD_URL: &str = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz";
+/// Its branch with a server for ARM. Once the normal game has one too, this is "".
+const ARM_BRANCH: &str = "new-engine-release";
 
-/// start.sh for the native server: reads server.env, keeps RCON on 127.0.0.1 with the agent's password (the
-/// FERRITE_RCON_* variables, as for the Ferrite package), and prints the log to the console.
+/// start.sh for the server: reads server.env, keeps RCON on 127.0.0.1 with the agent's password (in the
+/// FERRITE_RCON_* variables), and prints the log to the console.
 const RUST_START_SH: &str = r#"#!/usr/bin/env bash
 # Starts the Rust dedicated server with the settings in server.env. Written by Satellite: edit server.env, not this.
 # The ports are the ones set for the instance in Apogee; server.env's count when this is run without Satellite.
@@ -269,17 +192,29 @@ fn rust_server_env() -> String {
     )
 }
 
-/// True if `dir` holds the native (x86-64) Rust server.
+/// True if `dir` holds the Rust server.
 pub fn is_native_rust(dir: &Path) -> bool {
     dir.join("RustDedicated").is_file()
 }
 
-/// How start.sh gave the server its ports up to Apogee 1.0.2 (and how Ferrite's does), and how it has to. The
-/// instance's ports came after them, and Rust takes the first ones.
-const PORTS_IN_START_SH: [(&str, &str); 4] = [
+/// Refuses a Rust server that has nothing for this device's processor.
+pub fn runs_here(dir: &Path) -> anyhow::Result<()> {
+    runs_on(dir, std::env::consts::ARCH)
+}
+
+fn runs_on(dir: &Path, arch: &str) -> anyhow::Result<()> {
+    // RustDedicated is a script on the new engine: the servers are in bin/, one for each processor
+    if arch == "aarch64" && is_native_rust(dir) && !dir.join("bin/linux-arm64/RustDedicated").is_file() {
+        anyhow::bail!("this build of Rust has no server for ARM: update the game to the {ARM_BRANCH} branch, which has one");
+    }
+    Ok(())
+}
+
+/// How start.sh gave the server its ports up to Apogee 1.0.2, and how it has to. The instance's ports came after
+/// them, and Rust takes the first ones.
+const PORTS_IN_START_SH: [(&str, &str); 3] = [
     (r#"+server.port "${SERVER_PORT:-28015}""#, r#"+server.port "${SATELLITE_PORT_GAME:-${SERVER_PORT:-28015}}""#),
     (r#"+server.queryport "${SERVER_QUERYPORT:-28017}""#, r#"+server.queryport "${SATELLITE_PORT_QUERY:-${SERVER_QUERYPORT:-28017}}""#),
-    (r#"+server.port "$PORT""#, r#"+server.port "${SATELLITE_PORT_GAME:-$PORT}""#),
     (
         "# Arguments given to it come last, so they win: Satellite passes each instance's ports that way.",
         "# The ports are the ones set for the instance in Apogee; server.env's count when this is run without Satellite.",
@@ -325,7 +260,7 @@ pub fn prepare_native_rust(dir: &Path, uid: u32, gid: u32) -> anyhow::Result<boo
     })
 }
 
-/// The 32-bit C runtime SteamCMD needs on x86-64.
+/// The 32-bit C runtime SteamCMD needs on x86-64 (on ARM it's a 64-bit program).
 pub(crate) fn has_lib32() -> bool {
     ["/lib32/libgcc_s.so.1", "/usr/lib32/libgcc_s.so.1", "/lib/i386-linux-gnu/libgcc_s.so.1", "/usr/lib/i386-linux-gnu/libgcc_s.so.1"].iter().any(|p| Path::new(p).exists())
 }
@@ -396,18 +331,10 @@ pub(crate) fn steam_progress(line: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
-/// The official Rust server is x86-64 only: the game has no ARM build (use the Ferrite package there).
-pub fn need_x86() -> anyhow::Result<()> {
-    if std::env::consts::ARCH != "x86_64" {
-        anyhow::bail!("the official Rust server only runs on x86-64; on this {} device use the Ferrite package", std::env::consts::ARCH);
-    }
-    Ok(())
-}
-
 /// Downloads or updates the official Rust server with SteamCMD into `dir`, as `user`, from `branch` ("": the normal
-/// one), then writes its start.sh and server.env.
+/// one, or on ARM the one with a server for it), then writes its start.sh and server.env.
 pub async fn install_rust_server(dir: PathBuf, user: String, branch: String, emit: impl Fn(JobEvent) + Send + Sync) -> anyhow::Result<serde_json::Value> {
-    need_x86()?;
+    let branch = if branch.is_empty() && std::env::consts::ARCH == "aarch64" { ARM_BRANCH.to_string() } else { branch };
     let steam = crate::steam::prepare(&user, &emit).await?;
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
     // the game: about 10 GB the first time; later runs only fetch updates
@@ -415,28 +342,10 @@ pub async fn install_rust_server(dir: PathBuf, user: String, branch: String, emi
     let from = if branch.is_empty() || branch == "public" { String::new() } else { format!(" ({branch} branch)") };
     line(format!("Downloading the Rust server{from} into {} (about 10 GB the first time)", dir.display()));
     crate::steam::app_update(&steam, &dir, &branch, &emit).await?;
+    runs_here(&dir)?;
     let has_start = prepare_native_rust(&dir, steam.uid, steam.gid)?;
     line(format!("Installed; start.sh and server.env written in {}", dir.display()));
-    Ok(serde_json::json!({ "dir": dir, "has_start_sh": has_start, "maps": [] }))
-}
-
-/// Maps packed by the Ferrite build: maps/<identity>/proceduralmap.<size>.<seed>.<protocol>.map
-fn find_maps(dir: &Path) -> Vec<serde_json::Value> {
-    let mut v = vec![];
-    if let Ok(rd) = std::fs::read_dir(dir.join("maps")) {
-        for id in rd.flatten() {
-            if let Ok(files) = std::fs::read_dir(id.path()) {
-                for f in files.flatten() {
-                    let name = f.file_name().to_string_lossy().to_string();
-                    let parts: Vec<&str> = name.split('.').collect();
-                    if parts.len() == 5 && parts[0] == "proceduralmap" {
-                        v.push(serde_json::json!({ "identity": id.file_name().to_string_lossy(), "size": parts[1], "seed": parts[2], "file": name }));
-                    }
-                }
-            }
-        }
-    }
-    v
+    Ok(serde_json::json!({ "dir": dir, "has_start_sh": has_start }))
 }
 
 /// Writes the settings and the service for the chosen mode. The caller then restarts the agent.
@@ -560,6 +469,7 @@ pub fn reset(config_path: &Path, listen: &str, state: &State) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn giving_up_ends_the_whole_command() {
@@ -623,6 +533,21 @@ mod tests {
     }
 
     #[test]
+    fn arm_needs_a_server_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("satellite-arm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin/linux-arm64")).unwrap();
+        // no Rust here at all: another command starts it, and that's the owner's business
+        assert!(runs_on(&dir, "aarch64").is_ok());
+        std::fs::write(dir.join("RustDedicated"), b"").unwrap();
+        assert!(runs_on(&dir, "x86_64").is_ok());
+        assert!(runs_on(&dir, "aarch64").unwrap_err().to_string().contains(ARM_BRANCH));
+        std::fs::write(dir.join("bin/linux-arm64/RustDedicated"), b"").unwrap();
+        assert!(runs_on(&dir, "aarch64").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn writes_native_start_once() {
         let dir = std::env::temp_dir().join(format!("satellite-rust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -662,10 +587,6 @@ mod tests {
         assert_eq!(read(), format!("{RUST_START_SH}# mine\n"));
         assert_eq!(std::fs::metadata(&start).unwrap().permissions().mode() & 0o777, 0o750);
         assert_eq!(use_instance_ports(&dir, 28115).unwrap(), None);
-        // Ferrite's
-        std::fs::write(&start, "ARGS=(+server.port \"$PORT\" +fps.limit 60)\n").unwrap();
-        assert!(use_instance_ports(&dir, 28115).unwrap().is_some());
-        assert_eq!(read(), "ARGS=(+server.port \"${SATELLITE_PORT_GAME:-$PORT}\" +fps.limit 60)\n");
         // one with a port written in: left alone, and said when it's another one
         std::fs::write(&start, "./RustDedicated +server.port 28015 \"$@\"\n").unwrap();
         assert!(use_instance_ports(&dir, 28115).unwrap().unwrap().contains("of its own"));

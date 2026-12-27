@@ -276,9 +276,11 @@ impl Server {
         if self.pid().is_some() || self.preparing() {
             anyhow::bail!("{} is already running", spec.name);
         }
+        if games::is_rust(&spec.game) {
+            crate::setup::runs_here(std::path::Path::new(&spec.dir))?;
+        }
         // with Carbon, when it's installed and on
-        let modded = crate::mods::launch_command(&spec);
-        let command = modded.as_ref().unwrap_or(&spec.command);
+        let (command, modded) = crate::mods::launch(&spec);
         let ports = games::extra_args(&spec);
         let args = [&games::own_args(&command[1..], &ports)[..], &ports[..]].concat();
         let mut env = games::port_env(&spec);
@@ -287,7 +289,6 @@ impl Server {
             env.extend([("FERRITE_RCON_IP", "127.0.0.1".into()), ("FERRITE_RCON_PORT", port.to_string()), ("FERRITE_RCON_PASSWORD", self.state.rcon_secret()?)].map(|(k, v)| (k.to_string(), v)));
         }
         let (cols, rows) = self.inner.lock().unwrap().size;
-        let modded = modded.is_some();
         if spec.isolation == Isolation::Sandbox {
             let command = [&command[..1], &args[..]].concat();
             let s = crate::sandbox::Start {

@@ -152,11 +152,6 @@ impl Registry {
         if !games::known(&spec.game) {
             anyhow::bail!("unknown game {:?}", spec.game);
         }
-        if let Some(a) = games::required_arch(&spec.game) {
-            if a != std::env::consts::ARCH {
-                anyhow::bail!("{} runs on {a}; this device is {}", spec.game, std::env::consts::ARCH);
-            }
-        }
         if spec.command.is_empty() {
             anyhow::bail!("an instance needs a command to start it");
         }
@@ -370,7 +365,7 @@ pub fn port_free_on_device(p: &Port) -> bool {
     }
 }
 
-/// A port from a server.env line such as `PORT=28015   # comment`.
+/// A port from a server.env line such as `SERVER_PORT=28015   # comment`.
 fn env_port(env: &str, key: &str) -> Option<u16> {
     env.lines().find_map(|l| {
         let l = l.trim();
@@ -383,7 +378,7 @@ fn env_port(env: &str, key: &str) -> Option<u16> {
 fn ports_found(dir: &Path, rcon: Option<u16>) -> Vec<Port> {
     let env = std::fs::read_to_string(dir.join("server.env")).unwrap_or_default();
     let mut ports = vec![];
-    if let Some(p) = env_port(&env, "PORT").or(env_port(&env, "SERVER_PORT")) {
+    if let Some(p) = env_port(&env, "SERVER_PORT") {
         ports.push(Port { name: "game".into(), proto: "udp".into(), port: p });
     }
     if let Some(r) = rcon {
@@ -392,14 +387,9 @@ fn ports_found(dir: &Path, rcon: Option<u16>) -> Vec<Port> {
     ports
 }
 
-/// What a server is, when it doesn't say: Rust with RCON (Ferrite on ARM, the official server elsewhere), or custom.
-fn guess_game(dir: &Path, has_rcon: bool) -> &'static str {
-    let ferrite = dir.join("dotnet").exists() || dir.ends_with("ferrite-arm64") || std::env::consts::ARCH == "aarch64";
-    match (has_rcon, ferrite) {
-        (true, true) => games::RUST_FERRITE,
-        (true, false) => games::RUST,
-        _ => games::CUSTOM,
-    }
+/// What a server is, when it doesn't say: Rust with RCON, or custom.
+fn guess_game(has_rcon: bool) -> &'static str {
+    if has_rcon { games::RUST } else { games::CUSTOM }
 }
 
 /// Has every saved instance run as this user, whatever the list says (it was theirs to write).
@@ -424,7 +414,7 @@ pub fn add_from_setup(s: &satellite_proto::SetupServer) -> anyhow::Result<()> {
     if r.all().iter().any(|i| Path::new(&i.spec().dir) == dir) {
         return r.save();
     }
-    let game = if s.game.is_empty() { guess_game(&dir, s.rcon_port.is_some()).to_string() } else { s.game.clone() };
+    let game = if s.game.is_empty() { guess_game(s.rcon_port.is_some()).to_string() } else { s.game.clone() };
     let ports = if s.ports.is_empty() { ports_found(&dir, s.rcon_port) } else { s.ports.clone() };
     r.create(InstanceSpec {
         id: String::new(),
@@ -448,11 +438,11 @@ pub fn add_from_setup(s: &satellite_proto::SetupServer) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The server from the agent's settings, as an instance. Its game port is read from its server.env (PORT=),
+/// The server from the agent's settings, as an instance. Its game port is read from its server.env (SERVER_PORT=),
 /// so nothing it already uses changes.
 fn from_legacy(c: &crate::config::ServerConfig, state: &State) -> InstanceSpec {
     let opts = state.server_options(crate::state::ServerOptions { autostart: c.autostart, restart_on_crash: c.restart_on_crash });
-    let game = guess_game(&c.dir, c.rcon.is_some());
+    let game = guess_game(c.rcon.is_some());
     let ports = ports_found(&c.dir, c.rcon.as_ref().map(|r| r.port));
     InstanceSpec {
         id: slug(&c.name),
@@ -481,8 +471,8 @@ mod tests {
 
     #[test]
     fn reads_ports_from_server_env() {
-        let env = "IDENTITY=x\nPORT=28115                 # UDP\nRCON_PORT=28016\n";
-        assert_eq!(env_port(env, "PORT"), Some(28115));
+        let env = "SERVER_IDENTITY=x\nSERVER_PORT=28115                 # UDP\nRCON_PORT=28016\n";
+        assert_eq!(env_port(env, "SERVER_PORT"), Some(28115));
         assert_eq!(env_port(env, "RCON_PORT"), Some(28016));
         assert_eq!(env_port("SERVER_PORT=\"28015\"", "SERVER_PORT"), Some(28015));
     }
@@ -550,7 +540,7 @@ mod tests {
 
     #[test]
     fn slugs() {
-        assert_eq!(slug("Rust (Ferrite)"), "rust-ferrite");
+        assert_eq!(slug("Rust (main)"), "rust-main");
         assert_eq!(slug("  Main server #2 "), "main-server-2");
         assert_eq!(slug("!!!"), "server");
     }

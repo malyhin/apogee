@@ -176,11 +176,6 @@ if ! { command -v nft && command -v ip; } >/dev/null; then
     echo "Without nftables and iproute2, servers can only run without a sandbox."
   fi
 fi
-if systemctl is-enabled ferrite-server >/dev/null 2>&1; then
-  if yesno "The older 'ferrite-server' service is enabled. Satellite will run the server instead: disable the old one?" y; then
-    systemctl disable --now ferrite-server
-  fi
-fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
   NET=$(ip -o -f inet addr show scope global | awk '{print $4}' | head -1)
   if [ -n "$NET" ] && yesno "The firewall (ufw) is on. Allow Satellite's port $PORT from your local network ($NET) only?" y; then

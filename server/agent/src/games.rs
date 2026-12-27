@@ -1,30 +1,19 @@
-//! What the agent knows about each kind of game: its ports, how they're handed to the server, its remote console,
-//! and which processors it runs on. Adding a game means adding it here (and its install steps in the manager).
+//! What the agent knows about each kind of game: its ports, how they're handed to the server, and its remote console.
+//! Adding a game means adding it here (and its install steps in the manager).
 
 use satellite_proto::{InstanceSpec, Port};
 
-/// Rust on ARM64 through the Ferrite package.
-pub const RUST_FERRITE: &str = "rust-ferrite";
-/// The official Rust dedicated server (x86-64, from Steam).
+/// The official Rust dedicated server, from Steam.
 pub const RUST: &str = "rust";
 /// Anything else: a folder and a command; its ports are only checked for clashes and passed as variables.
 pub const CUSTOM: &str = "custom";
 
 pub fn is_rust(game: &str) -> bool {
-    game == RUST || game == RUST_FERRITE
+    game == RUST
 }
 
 pub fn known(game: &str) -> bool {
-    [RUST_FERRITE, RUST, CUSTOM].contains(&game)
-}
-
-/// The processor a game needs, if any.
-pub fn required_arch(game: &str) -> Option<&'static str> {
-    match game {
-        RUST_FERRITE => Some("aarch64"),
-        RUST => Some("x86_64"),
-        _ => None,
-    }
+    [RUST, CUSTOM].contains(&game)
 }
 
 fn port(name: &str, proto: &str, port: u16) -> Port {
@@ -126,7 +115,7 @@ mod tests {
 
     #[test]
     fn rust_ports_become_arguments() {
-        let mut s = InstanceSpec { game: RUST_FERRITE.into(), ports: default_ports(RUST_FERRITE), ..Default::default() };
+        let mut s = InstanceSpec { game: RUST.into(), ports: default_ports(RUST), ..Default::default() };
         assert_eq!(extra_args(&s), ["+server.port", "28015", "+server.queryport", "28017", "+app.port", "28082"]);
         assert_eq!(rcon_port(&s), Some(28016));
         s.game = CUSTOM.into();

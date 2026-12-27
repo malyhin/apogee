@@ -26,10 +26,9 @@
   device's key; the same name is printed on the device. The pairing itself (SPAKE2, bound to both TLS keys) fails
   if anything sits in between.
 - **Before setup** the agent runs as root and accepts only pairing, login and the setup steps (listing users,
-  receiving and unpacking the server package into a folder owned by the chosen user, switching the Pi kernel). What
-  isn't on that list is refused, and the installs run as the chosen user.
-  It accepts the package only after login, checks its SHA-256, refuses archives with absolute paths or `..`,
-  and unpacks without keeping the archive's owners.
+  downloading the server from Steam into a folder owned by the chosen user, switching the Pi kernel). What
+  isn't on that list is refused, and the download runs as the chosen user. No files can be sent to it yet, except a
+  new agent, whose signature is checked.
 
 It does not protect against someone with root on the device itself, or with control of your PC. `sudo` only asks for
 a password where the device is set up that way: on one with `NOPASSWD` (Raspberry Pi OS's first user, for example),
@@ -75,11 +74,11 @@ anyone logged in as that user is as good as root.
 - **RCON is local.** For Rust, the agent passes `FERRITE_RCON_IP=127.0.0.1` and a 128-bit random password
   (`/var/lib/satellite/rcon.secret`, mode 0600). `start.sh` uses them, so RCON listens on the loopback interface
   only.
-- **The native Rust server (x86-64)** gets the same three variables; its `start.sh` passes them to
-  `RustDedicated` as `+rcon.ip`/`+rcon.port`/`+rcon.password`. Command lines are visible to other accounts on the
-  device (`ps`), so another local user could read the RCON password; it still only works from the device itself.
-- **SteamCMD** (x86-64 setup) is downloaded from Valve's CDN into the server user's home and runs as that user,
-  never as root. The agent only runs `apt-get install lib32gcc-s1` as root, and only during setup.
+- **The Rust server** gets them from its `start.sh`, as `+rcon.ip`/`+rcon.port`/`+rcon.password` for
+  `RustDedicated`. Command lines are visible to other accounts on the device (`ps`), so another local user
+  could read the RCON password; it still only works from the device itself.
+- **SteamCMD** is downloaded from Valve's CDN into the server user's home and runs as that user,
+  never as root. The agent only runs `apt-get install lib32gcc-s1` as root (on x86-64), and only during setup.
 - **Files:**
   - in server-only mode, every path is resolved (symlinks included) and must stay inside the server folder;
   - text edits keep the original file's owner and permissions;

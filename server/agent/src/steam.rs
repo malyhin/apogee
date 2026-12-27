@@ -1,11 +1,16 @@
-//! SteamCMD, for the official Rust server (x86-64): installing and updating it on any branch, and asking Steam
-//! which builds each branch has. SteamCMD lives in the server user's home (~/steamcmd) and runs as that user.
+//! SteamCMD, for the official Rust server: installing and updating it on any branch, and asking Steam which builds
+//! each branch has. SteamCMD lives in the server user's home (~/steamcmd) and runs as that user.
 
 use crate::own::{as_user, command_as};
-use crate::setup::{have, run_streamed, steam_progress, RUST_APP_ID, STEAMCMD_URL};
+use crate::setup::{have, run_streamed, steam_progress, RUST_APP_ID};
 use satellite_proto::JobEvent;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Valve's download for this device's processor, and the program in it.
+const ARM: bool = cfg!(target_arch = "aarch64");
+const STEAMCMD_URL: &str = if ARM { "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linuxarm64.tar.gz" } else { "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz" };
+const PROGRAM: &str = if ARM { "linuxarm64/steamcmd" } else { "linux32/steamcmd" };
 
 pub struct Steam {
     pub steamcmd: PathBuf,
@@ -24,7 +29,20 @@ pub fn check_branch(b: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// SteamCMD for `user`, downloaded the first time (and its 32-bit runtime, where the agent may install it).
+/// Refuses an ARM device that Steam's programs, and with them the Rust server, can't run on.
+fn device_can() -> anyhow::Result<()> {
+    #[cfg(target_arch = "aarch64")]
+    if !std::arch::is_aarch64_feature_detected!("lse") {
+        anyhow::bail!("this device's processor is too old for Steam: it needs ARMv8.1, as in a Raspberry Pi 5 (a Pi 4 doesn't have it)");
+    }
+    let kb = crate::setup::page_size() / 1024;
+    if kb != 4 {
+        anyhow::bail!("this kernel uses {kb} KB memory pages, and Steam needs 4 KB ones. On a Raspberry Pi, add  kernel=kernel8.img  to /boot/firmware/config.txt and restart it");
+    }
+    Ok(())
+}
+
+/// SteamCMD for `user`, downloaded the first time (and on x86-64 its 32-bit runtime, where the agent may install it).
 pub async fn prepare(user: &str, emit: &(impl Fn(JobEvent) + Send + Sync)) -> anyhow::Result<Steam> {
     let u = nix::unistd::User::from_name(user)?.ok_or_else(|| anyhow::anyhow!("no such user: {user}"))?;
     let (uid, gid) = (u.uid.as_raw(), u.gid.as_raw());
@@ -32,7 +50,8 @@ pub async fn prepare(user: &str, emit: &(impl Fn(JobEvent) + Send + Sync)) -> an
         anyhow::bail!("the server's files must not belong to root");
     }
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
-    if !crate::setup::has_lib32() {
+    device_can()?;
+    if !ARM && !crate::setup::has_lib32() {
         if nix::unistd::geteuid().is_root() && have("apt-get") {
             line("Installing the 32-bit runtime SteamCMD needs (lib32gcc-s1)…".into());
             let ok = tokio::process::Command::new("apt-get").args(["install", "-y", "-q", "lib32gcc-s1"]).env("DEBIAN_FRONTEND", "noninteractive").status().await?.success();
@@ -45,10 +64,11 @@ pub async fn prepare(user: &str, emit: &(impl Fn(JobEvent) + Send + Sync)) -> an
     }
     let dir = u.dir.join("steamcmd");
     let steamcmd = dir.join("steamcmd.sh");
-    if !steamcmd.exists() {
+    // (one that's there can be for the other processor, run through an emulator)
+    if !steamcmd.exists() || !dir.join(PROGRAM).exists() {
         line(format!("Downloading SteamCMD into {}", dir.display()));
         // in the user's home, so as that user
-        let archive = dir.join("steamcmd_linux.tar.gz");
+        let archive = dir.join("steamcmd.tar.gz");
         let (d2, a2) = (dir.clone(), archive.clone());
         tokio::task::spawn_blocking(move || {
             as_user((uid, gid), || {

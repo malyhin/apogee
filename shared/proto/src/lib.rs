@@ -140,7 +140,7 @@ pub struct AgentInfo {
     pub setup_done: bool,
     pub fingerprint: String,
     pub server_name: Option<String>,
-    /// Memory page size: Ferrite needs 4096 (some Raspberry Pi kernels use 16384).
+    /// Memory page size: Steam and Rust need 4096 (some Raspberry Pi kernels use 16384).
     pub page_size: u64,
     /// The agent runs as root (setup and full-system mode).
     pub privileged: bool,
@@ -210,7 +210,7 @@ pub enum Op {
     /// Puts a backup back (the instance must be stopped); a "before-restore" backup is taken first. A job.
     RestoreBackup { instance: String, name: String },
     DeleteBackup { instance: String, name: String },
-    // ---- the game: updates (Rust, x86-64, through SteamCMD) and wipes ----
+    // ---- the game: updates (Rust, through SteamCMD) and wipes ----
     /// The installed build and branch, and every branch Steam offers with its latest build.
     GameUpdateCheck { instance: String },
     /// Every branch Steam offers for Rust, before there's an instance to ask about: SteamCMD runs as `user`
@@ -219,11 +219,9 @@ pub enum Op {
     /// Updates (stopping it first if it runs, starting it again after). A job.
     GameUpdate { instance: String, #[serde(default)] backup_first: bool },
     /// A wipe (stopping it first if it runs): the map, and with `blueprints` the blueprints too. `seed`: "keep",
-    /// "random" or a number; `size`: the map's size (none: keep it). Rust (Ferrite) keeps its map files (they're
-    /// made on a PC) and takes only a seed and size it has a map for (ListMaps). A job.
+    /// "random" or a number; `size`: the map's size (none: keep it). A job.
     Wipe { instance: String, #[serde(default)] blueprints: bool, #[serde(default)] seed: String, #[serde(default)] size: Option<u32>, #[serde(default)] backup_first: bool },
-    /// The map now in use and the maps in the world's folder: { current: {size, seed}, maps: [{size, seed, file}],
-    /// generates } (generates: the server can make a new map itself; false for Ferrite).
+    /// The map now in use and the maps in the world's folder: { current: {size, seed}, maps: [{size, seed, file}] }.
     ListMaps { instance: String },
     // ---- schedules ----
     ListSchedules,
@@ -254,7 +252,7 @@ pub enum Op {
     Rcon { instance: String, command: String },
     /// The last chat messages (live ones come as Event::Chat).
     ChatHistory { instance: String },
-    // ---- mods: Carbon on the official Rust server (x86-64), and its plugins ----
+    // ---- mods: Carbon on Rust servers, and its plugins ----
     /// Whether Carbon is installed, its version, and whether the running server loaded it.
     ModsStatus { instance: String },
     /// Carbon's newest build for the instance's branch.
@@ -335,13 +333,10 @@ pub enum Op {
     ListUsers,
     /// Switch a Raspberry Pi to the 4 KB page kernel (takes effect after a restart).
     FixPageSize,
-    /// Unpack a package uploaded earlier (e.g. ferrite-arm64.tar.gz) into `dest_parent`, owned by `user`.
-    /// Returns a job id; progress arrives as Job events.
-    /// With `name`, the package's top folder is named that instead (a second copy of the same package).
-    InstallPackage { archive: String, dest_parent: String, user: String, delete_archive: bool, #[serde(default)] name: Option<String> },
-    /// x86-64 only: download (or update) the official Rust dedicated server with SteamCMD into `dir`, owned by
-    /// `user`, and write a start.sh and server.env for it. Returns a job id; progress arrives as Job events.
-    /// `branch`: "" or "public" for the normal game, or another of RustBranches.
+    /// Download (or update) the official Rust dedicated server with SteamCMD into `dir`, owned by `user`, and write a
+    /// start.sh and server.env for it. Returns a job id; progress arrives as Job events.
+    /// `branch`: one of RustBranches; "" is the usual one for the device: the normal game ("public"), or on ARM the
+    /// one that has a server for it.
     InstallRustServer { dir: String, user: String, #[serde(default)] branch: String },
     /// Finish setup: writes the agent's settings and restarts it in the chosen mode.
     SetupApply { setup: Setup },
@@ -363,8 +358,7 @@ pub struct InstanceSpec {
     #[serde(default)]
     pub id: String,
     pub name: String,
-    /// What it runs: "rust-ferrite" (Rust on ARM64 via Ferrite), "rust" (the official server, x86-64), or
-    /// "custom". Decides how ports and RCON are handed to the server.
+    /// What it runs: "rust" (the official server, from Steam) or "custom". Decides how ports and RCON are handed to the server.
     pub game: String,
     pub dir: String,
     pub command: Vec<String>,
@@ -385,10 +379,10 @@ pub struct InstanceSpec {
     /// How much of the device it may use (nothing set: no limit).
     #[serde(default)]
     pub limits: Limits,
-    /// The game's update branch on Steam ("" or "public": the normal one; "staging", "aux01", …). Rust (x86-64).
+    /// The game's update branch on Steam ("" or "public": the normal one; "staging", "aux01", …). Rust.
     #[serde(default)]
     pub branch: String,
-    /// Ask Steam for an update on that branch each time it's started, and install it first. Rust (x86-64).
+    /// Ask Steam for an update on that branch each time it's started, and install it first. Rust.
     #[serde(default)]
     pub update_on_start: bool,
     /// Backups kept for it (the oldest automatic ones go first; 0: all kept).

@@ -63,11 +63,6 @@ pub struct Receiving {
 impl Receiving {
     /// Makes the new instance's folder (it must not exist yet) and starts unpacking into it.
     pub fn start(files: &Files, spec: InstanceSpec) -> anyhow::Result<Receiving> {
-        if let Some(a) = crate::games::required_arch(&spec.game) {
-            if a != std::env::consts::ARCH {
-                anyhow::bail!("this is a {a} server and this device is {}", std::env::consts::ARCH);
-            }
-        }
         // spec.dir is already the real path (checked against the allowed folders by PeerReceive)
         let _ = files;
         let dir = std::path::PathBuf::from(&spec.dir);

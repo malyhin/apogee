@@ -11,7 +11,7 @@ manager" below); Satellite is its agent on each device. For the short version, s
 - [Adding and setting up a device](#adding-and-setting-up-a-device)
 - [Using it](#using-it)
 - [Instances](#instances): [sandbox or process](#sandbox-or-process), [an address of its own](#an-address-of-its-own),
-  [limits](#limits)
+  [limits](#limits), [Rust on ARM](#rust-on-arm)
 - [Mods: Carbon and plugins](#mods-carbon-and-plugins)
 - [Files and the editor](#files-and-the-editor)
 - [App settings](#app-settings)
@@ -85,8 +85,8 @@ The script only installs the agent:
   (`satellite-agent-<arch>.sig`), and without a good signature nothing is installed. Otherwise it's compiled on the
   device, and the script offers to install Rust: a few minutes on a Raspberry Pi, once.
 - It offers to install `nftables` and `iproute2` if they're missing: servers need them to run in a sandbox.
-- It installs and starts the `satellite-agent` service, and offers to disable the older `ferrite-server` service
-  and to open the port (47860) in `ufw` for your local network only.
+- It installs and starts the `satellite-agent` service, and offers to open the port (47860) in `ufw` for your
+  local network only.
 
 At the end it shows the device's **name**, two Latin words such as *Aquila Ferox* (made from its key, so it's
 always the same for that device), and the **pairing code**. Everything else happens in the manager.
@@ -140,16 +140,12 @@ The logo in the sidebar is the SVG in `manager/ui/index.html`.
       kernel the Rust server needs (then restart the device and connect again).
    2. *Access:* server only or full system. Full system is confirmed in the last step, on the device.
    3. *Game server:* the choices follow the device's processor.
-      - **Install Rust from Steam** (x86-64): the device downloads the official Linux server with SteamCMD
+      - **Install Rust from Steam:** the device downloads the official Linux server with SteamCMD
         (about 10 GB; SteamCMD goes into the server user's `~/steamcmd`, and on Debian/Ubuntu the agent installs
         the 32-bit runtime it needs, `lib32gcc-s1`). The folder gets a `start.sh` and a `server.env` (name,
         players, map size, seed).
-      - **Rust already on the device** (x86-64): a folder with `RustDedicated`; it gets a `start.sh` and
-        `server.env` if it has none.
-      - **Install Rust (Ferrite) for ARM:** drop `ferrite-arm64.tar.gz` (made by `build.sh` in
-        arm64-rust-ferrite, on your PC) onto the window, or choose it. It's sent to the device (checked with
-        SHA-256), unpacked into the folder you pick and given to the server's user.
-      - **Rust already on the device** (ARM): the `ferrite-arm64` folder.
+      - **Rust already on the device:** a folder with `RustDedicated`; it gets a `start.sh` and `server.env` if
+        it has none.
       - **Another program:** a folder and a command.
       - **None** (full mode only).
 
@@ -201,14 +197,13 @@ set up before instances existed are converted on the agent's first start, with t
 `server.env`). The list is kept in `/var/lib/satellite/instances.json`.
 
 **New instance** (device overview) asks for a name, its identity, the game and a location:
-- **Rust (Ferrite)** on ARM: send the package from the PC (it's unpacked into the folder), or use a folder that's
-  already there.
-- **Rust** on x86-64: download it from Steam into the folder, or use a folder that's already there.
+- **Rust:** download it from Steam into the folder, or use a folder that's already there. (On ARM: see
+  [Rust on ARM](#rust-on-arm).)
 - **Another program:** any server started with a command. A folder that doesn't exist yet is made empty.
 
 Folders go next to the first instance's folder by default; in server-only mode they must be inside it.
 
-Installing (sending a package, or downloading from Steam) runs in the background: **Continue in the background**
+Installing (downloading from Steam) runs in the background: **Continue in the background**
 closes the progress window, and the install shows under the device in the sidebar and as a card on its overview,
 with its progress. Clicking either opens the window again. It shows the latest line; **Show details** shows the
 whole log. When it's done, the instance is added and a message offers to open it; if it fails, the window says why
@@ -234,9 +229,9 @@ device's ID with a one-time token (valid 15 minutes), then tells the sending dev
 device connects to the receiving device's agent port directly, over TLS with both devices' certificates pinned,
 and streams the folder; the receiving device checks a SHA-256 of everything before adding the instance. The files
 never pass through the PC. A move removes the instance from the first device afterwards (its folder goes to the
-trash there). Rust (Ferrite) only goes to ARM devices and Rust only to x86-64 ones; another program can go
-anywhere (it's up to you whether it runs there). Moved and copied instances arrive with "start when the device
-starts" off.
+trash there). An ARM device only takes Rust on a branch that has a server for it (see [Rust on ARM](#rust-on-arm));
+another program can go anywhere (it's up to you whether it runs there). Moved and copied instances arrive with "start
+when the device starts" off.
 
 Deleting an instance (it has to be stopped) either keeps its folder or moves it to the trash.
 
@@ -299,6 +294,20 @@ instance's Settings say why and the instance runs without limits:
   `/boot/firmware/cmdline.txt` and restart;
 - the agent not running as its service.
 
+### Rust on ARM
+
+Facepunch's new engine has a server for 64-bit ARM, and Apogee installs it from Steam as on any PC. What's different:
+- **The branch:** the normal game has no server for ARM yet, `new-engine-release` has, so an ARM device gets that one.
+  Players need the same branch of the game to join.
+- **The processor** has to be ARMv8.1 or newer, as in a Raspberry Pi 5: Steam's own programs don't run on older ones,
+  such as a Pi 4's.
+- **The kernel** has to use 4 KB memory pages. Raspberry Pi OS uses 16 KB ones on a Pi 5; the first step of the setup
+  offers to switch.
+- **Moving a server from a PC:** switch it to `new-engine-release` there first, then copy or move it.
+
+Up to 1.2.1, Apogee ran Rust on ARM from a package made on a PC (`ferrite-arm64.tar.gz`). That's gone: install the
+server from Steam as a new instance.
+
 ## History
 
 Each device keeps, for as long as its Settings say (**History on this device**: off, 1 day, 3 days, 1 week,
@@ -329,7 +338,7 @@ says to reinstall the agent once.
   running Rust server saves first and keeps running. "Saves" holds the world, player data, plugins and settings;
   "full" the whole folder. Restoring takes a "before-restore" backup first. The newest 10 automatic backups are
   kept per instance (changeable; manual ones are never deleted automatically).
-- **Game updates** for Rust (x86-64) through SteamCMD, on a branch of your choice per instance (public,
+- **Game updates** for Rust through SteamCMD, on a branch of your choice per instance (public,
   staging, aux…), with an "is there an update?" check that lists every branch and its latest build. **New instance** can install from
   any branch too (**Show all branches** asks Steam for the list). With **Check for updates before starting** (in
   New instance and the instance's Settings), each start asks Steam first and installs what's new; Stop cancels
@@ -354,8 +363,8 @@ says to reinstall the agent once.
 
 ## Mods: Carbon and plugins
 
-Rust servers on x86-64 have a **Mods** tab. (Not Rust (Ferrite) on ARM, and Oxide isn't installed by Apogee.) An
-agent from before this doesn't have it: update the agent.
+Rust servers have a **Mods** tab. (Oxide isn't installed by Apogee.) An agent from before this doesn't have it, and
+one up to 1.2.1 can't install Carbon on Rust's new engine: update the agent.
 
 - **Carbon** ([carbonmod.gg](https://carbonmod.gg)) is a free modding framework, made by the Carbon community; it
   also runs most plugins made for Oxide. **Install Carbon** has the device download the build for the server's
@@ -367,6 +376,13 @@ agent from before this doesn't have it: update the agent.
   settings.
 - **Start the server with Carbon** off starts the plain game, with everything left in place: the quick way to see
   whether a problem comes from the mods. **Remove** moves Carbon to the trash, with the plugins only if you ask.
+- **Rust's new engine (Ferrite)**, on Steam's `new-engine` branches, has a Carbon build of its own, and Apogee picks
+  it by itself. For now they're test builds, which Carbon recommends for test servers. Most plugins work as they are;
+  the ones that dig into Unity or patch the game may need an update by their author.
+  - The server's build has to be able to load Carbon: `new-engine-release` can since late December
+    2026. If it's too old, the tab says so: update the game.
+  - A server that moves to the new engine or back needs **Install Carbon** once more. The plugins, their data and the
+    settings stay.
 - **If the server runs without it,** the tab says so. Its log (`carbon/logs/Carbon.Preloader.log`) says why;
   after a game update it's usually that Carbon has no new build yet. (In a sandbox, Carbon needs agent 1.2.1 or
   newer: 1.2.0's sandbox kept it from loading, with "Patching exception" in the log.)
@@ -517,7 +533,6 @@ device, one with Carbon on it) are `window` variables, described in the file.
 ## Next
 
 - **Backups elsewhere:** to another device, a folder on the PC, or Google Drive, OneDrive or Dropbox.
-- **Rust (Ferrite) updates** from a new package, keeping saves.
-- **Mods:** permissions and groups, Oxide, and Carbon on ARM.
+- **Mods:** permissions and groups, and Oxide.
 - **More games**, as game types next to Rust.
 - **Web version:** the same UI served on your local network by a small server, built on `shared/core`.

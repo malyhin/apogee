@@ -1,4 +1,4 @@
-//! Looking after the game itself: updates (Rust on x86-64, through SteamCMD, on the instance's branch) and wipes
+//! Looking after the game itself: updates (Rust, through SteamCMD, on the instance's branch) and wipes
 //! (the map, and optionally blueprints, with a new seed if wanted). Both stop a running server first and start it
 //! again after; a server that doesn't come back raises an alert. Used by the manager's buttons and by schedules.
 
@@ -71,11 +71,7 @@ async fn back(s: &Arc<Server>, after: &str, check_first: bool) -> anyhow::Result
 }
 
 fn need_native_rust(s: &Server) -> anyhow::Result<()> {
-    let g = s.spec().game;
-    if g == crate::games::RUST_FERRITE {
-        anyhow::bail!("Rust (Ferrite) updates come as a new package from your PC: updating from Steam is for the official server (x86-64)");
-    }
-    if g != crate::games::RUST {
+    if !crate::games::is_rust(&s.spec().game) {
         anyhow::bail!("updates from Steam are for Rust servers");
     }
     Ok(())
@@ -111,6 +107,7 @@ async fn fetch(s: &Arc<Server>, emit: &(dyn Fn(JobEvent) + Send + Sync)) -> anyh
     let before = crate::steam::installed(&s.dir()).map(|x| x.0);
     line(format!("Updating {} from Steam ({} branch)", s.name(), if spec.branch.is_empty() { "public" } else { &spec.branch }));
     crate::steam::app_update(&steam, &s.dir(), &spec.branch, &emit).await?;
+    crate::setup::runs_here(&s.dir())?;
     let after = crate::steam::installed(&s.dir()).map(|x| x.0);
     line(if before == after { "Already up to date".into() } else { format!("Updated: build {} → {}", before.as_deref().unwrap_or("?"), after.as_deref().unwrap_or("?")) });
     Ok(serde_json::json!({ "from": before, "to": after }))
@@ -168,11 +165,11 @@ pub async fn update(s: &Arc<Server>, backup_first: bool, emit: &(dyn Fn(JobEvent
     r
 }
 
-/// The folder with the world's saves: server/<identity> (the game's identity: SERVER_IDENTITY or IDENTITY in
-/// server.env, else the only folder in server/).
+/// The folder with the world's saves: server/<identity> (the game's identity: SERVER_IDENTITY in server.env, else the
+/// only folder in server/).
 pub fn save_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     let env = std::fs::read_to_string(dir.join("server.env")).unwrap_or_default();
-    let from_env = ["SERVER_IDENTITY", "IDENTITY"].iter().find_map(|k| env_get(&env, k)).filter(|v| !v.is_empty() && !v.contains('/') && v != "." && v != "..");
+    let from_env = env_get(&env, "SERVER_IDENTITY").filter(|v| !v.is_empty() && !v.contains('/') && v != "." && v != "..");
     let server = dir.join("server");
     if let Some(id) = from_env {
         return Ok(server.join(id));
@@ -193,10 +190,9 @@ fn env_get(text: &str, key: &str) -> Option<String> {
     })
 }
 
-/// Sets the first of `keys` that server.env has (or adds the first), keeping everything else.
-fn env_set(path: &Path, keys: &[&str], value: &str) -> anyhow::Result<()> {
+/// Sets `key` in server.env (or adds it), keeping everything else.
+fn env_set(path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
-    let key = keys.iter().find(|k| text.lines().any(|l| l.trim().starts_with(&format!("{k}=")))).unwrap_or(&keys[0]);
     let mut done = false;
     let mut out: Vec<String> = text
         .lines()
@@ -215,28 +211,16 @@ fn env_set(path: &Path, keys: &[&str], value: &str) -> anyhow::Result<()> {
     crate::mods::write_whole(path, (out.join("\n") + "\n").as_bytes())
 }
 
-/// The files a wipe removes from the world's folder. `keep_maps`: the .map files stay (Ferrite: they're made on
-/// a PC, the server can't make them).
-fn wiped(name: &str, blueprints: bool, keep_maps: bool) -> bool {
+/// The files a wipe removes from the world's folder.
+fn wiped(name: &str, blueprints: bool) -> bool {
     let n = name.to_ascii_lowercase();
-    let map = (!keep_maps && n.ends_with(".map")) || n.contains(".sav") || n.starts_with("sv.files.") || n.starts_with("player.states.") || n.starts_with("player.deaths.");
+    let map = n.ends_with(".map") || n.contains(".sav") || n.starts_with("sv.files.") || n.starts_with("player.states.") || n.starts_with("player.deaths.");
     map || (blueprints && n.starts_with("player.blueprints."))
 }
 
-/// Whether the server makes its own maps (the official one); Ferrite needs them made on a PC.
-fn generates(s: &Server) -> bool {
-    s.spec().game == crate::games::RUST
-}
-/// server.env's names for the seed and the size, the usual one first.
-fn seed_keys(s: &Server) -> &'static [&'static str] {
-    if generates(s) { &["SERVER_SEED", "SEED"] } else { &["SEED", "SERVER_SEED"] }
-}
-fn size_keys(s: &Server) -> &'static [&'static str] {
-    if generates(s) { &["SERVER_WORLDSIZE", "WORLDSIZE"] } else { &["WORLDSIZE", "SERVER_WORLDSIZE"] }
-}
-fn env_first(text: &str, keys: &[&str]) -> Option<u32> {
-    keys.iter().find_map(|k| env_get(text, k)).and_then(|v| v.parse().ok())
-}
+/// server.env's names for the seed and the size.
+const SEED: &str = "SERVER_SEED";
+const SIZE: &str = "SERVER_WORLDSIZE";
 
 /// The maps in a world's folder: (size, seed, file) from names like proceduralmap.3500.1337.268.map.
 fn maps_in(world: &Path) -> Vec<(u32, u32, String)> {
@@ -255,36 +239,28 @@ fn maps_in(world: &Path) -> Vec<(u32, u32, String)> {
     v
 }
 
-/// { current: {size, seed}, maps: [{size, seed, file}], generates }.
+/// { current: {size, seed}, maps: [{size, seed, file}], generates: true } (the last for managers up to 1.2.1).
 pub fn maps(s: &Arc<Server>) -> anyhow::Result<serde_json::Value> {
     let env = std::fs::read_to_string(s.dir().join("server.env")).unwrap_or_default();
+    let number = |k: &str| env_get(&env, k).and_then(|v| v.parse::<u32>().ok());
     let list = save_dir(&s.dir()).map(|w| maps_in(&w)).unwrap_or_default();
     Ok(serde_json::json!({
-        "current": { "size": env_first(&env, size_keys(s)), "seed": env_first(&env, seed_keys(s)) },
+        "current": { "size": number(SIZE), "seed": number(SEED) },
         "maps": list.iter().map(|(size, seed, file)| serde_json::json!({ "size": size, "seed": seed, "file": file })).collect::<Vec<_>>(),
-        "generates": generates(s),
+        "generates": true,
     }))
 }
 
 /// The seed and size a wipe would switch to (None: as now), checked.
-fn new_map(s: &Server, seed: &str, size: Option<u32>) -> anyhow::Result<(Option<u32>, Option<u32>)> {
+fn new_map(seed: &str, size: Option<u32>) -> anyhow::Result<(Option<u32>, Option<u32>)> {
     let seed: Option<u32> = match seed.trim() {
         "" | "keep" => None,
-        "random" if generates(s) => Some(rand::random::<u32>() % 2_147_483_647 + 1),
-        "random" => anyhow::bail!("Rust (Ferrite) can't make maps: choose one that's been made for it (build.sh --map on the PC)"),
+        "random" => Some(rand::random::<u32>() % 2_147_483_647 + 1),
         n => Some(n.parse().ok().filter(|v| (1..=2_147_483_647).contains(v)).ok_or_else(|| anyhow::anyhow!("the seed must be a number from 1 to 2147483647, \"random\" or \"keep\""))?),
     };
     if let Some(z) = size {
         if !(1000..=6000).contains(&z) {
             anyhow::bail!("a map is 1000 to 6000 in size");
-        }
-    }
-    if !generates(s) && (seed.is_some() || size.is_some()) {
-        let env = std::fs::read_to_string(s.dir().join("server.env")).unwrap_or_default();
-        let want = (size.or_else(|| env_first(&env, size_keys(s))), seed.or_else(|| env_first(&env, seed_keys(s))));
-        let have = save_dir(&s.dir()).map(|w| maps_in(&w)).unwrap_or_default();
-        if !have.iter().any(|(z, d, _)| Some(*z) == want.0 && Some(*d) == want.1) {
-            anyhow::bail!("there's no map of size {} with seed {} for this server: make it on the PC (build.sh --map {}:{}) and copy it into the world's folder", want.0.map_or("?".into(), |v| v.to_string()), want.1.map_or("?".into(), |v| v.to_string()), want.0.map_or("SIZE".into(), |v| v.to_string()), want.1.map_or("SEED".into(), |v| v.to_string()));
         }
     }
     Ok((seed, size))
@@ -295,7 +271,7 @@ pub fn check_map(s: &Server, seed: &str, size: Option<u32>) -> anyhow::Result<()
     if !crate::games::is_rust(&s.spec().game) {
         anyhow::bail!("wipes are for Rust servers");
     }
-    new_map(s, if seed.trim() == "random" && generates(s) { "keep" } else { seed }, size).map(|_| ())
+    new_map(seed, size).map(|_| ())
 }
 
 /// A wipe: the map (and its entities and player positions), with `blueprints` the blueprints too. Player
@@ -306,8 +282,7 @@ pub async fn wipe(s: &Arc<Server>, blueprints: bool, seed: &str, size: Option<u3
         anyhow::bail!("wipes are for Rust servers");
     }
     let line = |l: String| emit(JobEvent { line: Some(l), ..Default::default() });
-    let (new_seed, new_size) = new_map(s, seed, size)?;
-    let keep_maps = !generates(s);
+    let (new_seed, new_size) = new_map(seed, size)?;
     let world = save_dir(&s.dir())?;
     let was = stop_for(s, "a wipe").await?;
     let r = async {
@@ -321,7 +296,7 @@ pub async fn wipe(s: &Arc<Server>, blueprints: bool, seed: &str, size: Option<u3
             let mut removed = vec![];
             for e in std::fs::read_dir(&world)?.flatten() {
                 let n = e.file_name().to_string_lossy().to_string();
-                if e.path().is_file() && wiped(&n, blueprints, keep_maps) {
+                if e.path().is_file() && wiped(&n, blueprints) {
                     std::fs::remove_file(e.path())?;
                     removed.push(n);
                 }
@@ -330,11 +305,11 @@ pub async fn wipe(s: &Arc<Server>, blueprints: bool, seed: &str, size: Option<u3
         })?;
         line(format!("Wiped {}{}: {} files removed", if blueprints { "the map and blueprints" } else { "the map" }, format_args!(" of {}", s.name()), removed.len()));
         if let Some(seed) = new_seed {
-            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), seed_keys(s), &seed.to_string()))?;
+            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), SEED, &seed.to_string()))?;
             line(format!("New seed: {seed}"));
         }
         if let Some(z) = new_size {
-            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), size_keys(s), &z.to_string()))?;
+            crate::own::as_user(ids, || env_set(&s.dir().join("server.env"), SIZE, &z.to_string()))?;
             line(format!("Map size: {z}"));
         }
         Ok::<_, anyhow::Error>(serde_json::json!({ "removed": removed, "seed": new_seed, "size": new_size }))
@@ -366,13 +341,11 @@ mod tests {
     #[test]
     fn what_a_wipe_removes() {
         for f in ["proceduralmap.3500.123.268.map", "proceduralmap.3500.123.268.sav", "proceduralmap.3500.123.268.sav.1", "sv.files.268.db", "player.states.268.db", "player.deaths.268.db-wal"] {
-            assert!(wiped(f, false, false), "{f}");
+            assert!(wiped(f, false), "{f}");
         }
-        assert!(!wiped("player.blueprints.5.db", false, false) && wiped("player.blueprints.5.db", true, false));
-        // Ferrite: the map (made on a PC) stays, the saves go
-        assert!(!wiped("proceduralmap.2500.1337.268.map", false, true) && wiped("proceduralmap.2500.1337.268.sav", false, true));
+        assert!(!wiped("player.blueprints.5.db", false) && wiped("player.blueprints.5.db", true));
         for f in ["player.identities.5.db", "player.tokens.db", "serverauto.cfg"] {
-            assert!(!wiped(f, true, false), "{f}");
+            assert!(!wiped(f, true), "{f}");
         }
     }
 
@@ -382,10 +355,10 @@ mod tests {
         std::fs::create_dir_all(d.join("server/my-map")).unwrap();
         std::fs::write(d.join("server.env"), "# settings\nSERVER_SEED=1\nSERVER_IDENTITY=\"my-map\"\n").unwrap();
         assert_eq!(save_dir(&d).unwrap(), d.join("server/my-map"));
-        env_set(&d.join("server.env"), &["SERVER_SEED", "SEED"], "42").unwrap();
+        env_set(&d.join("server.env"), SEED, "42").unwrap();
         let t = std::fs::read_to_string(d.join("server.env")).unwrap();
         assert!(t.contains("SERVER_SEED=42") && t.contains("# settings") && !t.contains("SEED=1\n"));
-        env_set(&d.join("server.env"), &["WORLDSIZE"], "3000").unwrap();
+        env_set(&d.join("server.env"), SIZE, "3000").unwrap();
         assert!(std::fs::read_to_string(d.join("server.env")).unwrap().ends_with("WORLDSIZE=3000\n"));
         std::fs::remove_dir_all(&d).unwrap();
     }

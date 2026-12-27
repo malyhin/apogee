@@ -10,8 +10,9 @@ are sent as `{"op": "...", ...}` requests over the existing connection (the CLI 
 
 **Feature check.** `info.features` lists what the device can do: `limits`, `history`, `identity`,
 `agent_update`, `backups`, `game_update`, `wipe`, `schedules`, `alerts`, `reach`, `players`, `diagnostics`,
-`install_branch`, `update_on_start`, `mods`, `allow_full`, `sandbox`, `clear_alerts`, `file_search`. A
-manager offers only what's listed, so a newer manager works with an older agent (and says "update the agent").
+`install_branch`, `update_on_start`, `mods`, `rust_arm` (Rust from Steam on ARM too), `allow_full`, `sandbox`,
+`clear_alerts`, `file_search`. A manager offers only what's listed, so a newer manager works with an older agent
+(and says "update the agent").
 
 ## Agent updates
 
@@ -44,17 +45,17 @@ manual ones are never deleted automatically. `keep_backups` is set with `update_
 
 ## The game: updates and wipes
 
-Rust (the official server, x86-64) updates through SteamCMD on the instance's `branch` (a field of the instance:
-"" for the normal one, or "staging", "aux01", …; set it with `update_instance`, then update). Rust (Ferrite)
-isn't updated from Steam.
+Rust (the official server) updates through SteamCMD on the instance's `branch` (a field of the instance:
+"" for the normal one, or "staging", "aux01", …; set it with `update_instance`, then update). On ARM only a
+branch with a server for it runs: `new-engine-release`, for now.
 
 | Op | Answer |
 |---|---|
 | `game_update_check {instance}` | `{installed_build, installed_branch, branch, latest_build, update_available, branches: [{name, build, updated_unix, description?, password?}]}`. `branches` is what the branch picker offers (skip `password: true` ones). Takes a few seconds (SteamCMD asks Steam). |
 | `rust_branches {user}` *job* | Before there's an instance: result `{branches}`, as above. SteamCMD runs as `user` (downloaded for them the first time). |
-| `install_rust_server {dir, user, branch?}` *job* | Downloads the server into `dir` from `branch` (none: the normal one) and writes start.sh and server.env. Then `create_instance` with the same `branch`. |
+| `install_rust_server {dir, user, branch?}` *job* | Downloads the server into `dir` from `branch` (none: the normal one, or on ARM `new-engine-release`) and writes start.sh and server.env. Then `create_instance` with the same `branch`. |
 | `game_update {instance, backup_first?}` *job* | Stops it if running (saving), backs up if asked, updates (and switches branch if `branch` changed), starts it again if it was running and waits until it's ready. Result `{from, to}` builds. |
-| `wipe {instance, blueprints?, seed?, backup_first?}` *job* | Rust and Ferrite. Removes the map, its saves, entities and player positions; with `blueprints`, blueprints too. Player identities, Rust+ pairings and cfg/ stay. `seed`: "keep" (default), "random" or a number (written to server.env). Stops and starts it like an update. Result `{removed: [files], seed}`. |
+| `wipe {instance, blueprints?, seed?, backup_first?}` *job* | Rust. Removes the map, its saves, entities and player positions; with `blueprints`, blueprints too. Player identities, Rust+ pairings and cfg/ stay. `seed`: "keep" (default), "random" or a number (written to server.env). Stops and starts it like an update. Result `{removed: [files], seed}`. |
 
 With `update_on_start` (a field of the instance), every start (from a manager, a schedule, or with the device; not
 the restart after a crash) asks Steam first and installs a new build of its branch. Meanwhile the state is
@@ -139,14 +140,14 @@ which LAN address, or wait: Steam takes a few minutes to list a new server).
 
 Event `chat` brings each message live: `{instance, time_unix, channel, steam_id, name, message}`.
 
-## Mods (Rust on x86-64)
+## Mods (Rust)
 
-Carbon, from the GitHub releases of `CarbonCommunity/Carbon`: the build for the instance's branch, checked against
-the SHA-256 GitHub gives. The answers name the `framework` so that others can be added.
+Carbon, from the GitHub releases of `CarbonCommunity/Carbon`: the build for the server's engine and branch, checked
+against the SHA-256 GitHub gives. The answers name the `framework` so that others can be added.
 
 | Op | Answer |
 |---|---|
-| `mods_status {instance}` | `{supported, framework, version, enabled, loaded, oxide, problem}`. `framework`: null or "carbon". `enabled`: the server starts with it. `loaded`: whether the running server has it (null: not running, or not ready to say). `oxide`: Oxide is there, so Carbon can't be installed. `problem`: why it can't, if the device knows already (that, no `RustDedicated` in the folder, or a branch without a build). |
+| `mods_status {instance}` | `{supported, engine, framework, version, enabled, loaded, oxide, problem}`. `engine`: "unity" or "ferrite", as the game's files are now. `framework`: null or "carbon" (null too when it's the other engine's build). `enabled`: the server starts with it. `loaded`: whether the running server has it (null: not running, or not ready to say). `oxide`: Oxide is there, so Carbon can't be installed. `problem`: why it can't, if the device knows already (that, no `RustDedicated` in the folder, or a branch without a build). |
 | `mods_check {instance}` | `{installed, latest, protocol, update_available}` |
 | `mods_install {instance, backup_first?}` *job* | Installs, updates or repairs. Downloads and checks first; only then stops a running server, and starts it again. Plugins, data and settings are never replaced. Result `{from, to, loaded}`. |
 | `mods_remove {instance, everything?, backup_first?}` *job* | To the trash; with `everything` the plugins, their data and settings too. Result `{items: [{from, to}]}`. |

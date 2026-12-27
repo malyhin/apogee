@@ -1285,7 +1285,6 @@ function renderSettings(fp) {
 
 /* ---------------- setup wizard (first connection to a new device) ---------------- */
 const STEPS = ['Welcome', 'Access', 'Game server', 'This device', 'Finish'];
-/** ARM devices run Rust through the Ferrite package; x86-64 ones run the official server, installed with SteamCMD. */
 const isArm = (info) => /^(aarch64|arm)/i.test(info.arch || '');
 
 /** A command to run on the device itself, with a button that copies it (wire it with wireCommands). */
@@ -1301,7 +1300,7 @@ function wireCommands(el) {
 
 function wizard(fp) {
   const c = S.conn[fp];
-  const w = (c.wiz = c.wiz || { arm: isArm(c.info), step: 0, mode: null, kind: null, autostart: true, crash: true, name: c.info.words, users: null, pkg: null, installed: null });
+  const w = (c.wiz = c.wiz || { step: 0, mode: null, kind: null, autostart: true, crash: true, name: c.info.words, users: null, installed: null });
   const el = document.createElement('div');
   el.className = 'page';
   // full-system mode waits for the device's own say-so: looked for while the last step is shown
@@ -1327,8 +1326,7 @@ function wizard(fp) {
       const first = w.users[0];
       w.runAs = w.runAs || first?.name || '';
       w.shellUser = w.shellUser || first?.name || '';
-      w.dest = w.dest || (first ? `${first.home}/rust-server` : '/opt/rust-server');
-      w.dir = w.dir || (first ? (isArm(c.info) ? `${first.home}/rust-server/ferrite-arm64` : `${first.home}/rust-server`) : '');
+      w.dir = w.dir || (first ? `${first.home}/rust-server` : '');
     }
     el.innerHTML = `<div class="wizard">
       <div class="steps">${STEPS.map((_, i) => `<i class="${i <= w.step ? 'done' : ''}"></i>`).join('')}</div>
@@ -1344,7 +1342,7 @@ function wizard(fp) {
       body.innerHTML = `<h2>Set up <span class="words">${esc(i.words)}</span></h2>
         <p class="lede">Paired. A few choices, and the device is ready: how much this manager can reach, and which game server it runs.</p>
         <dl class="kv"><dt>System</dt><dd>${esc(i.os)} · ${esc(i.arch)}</dd><dt>Host name</dt><dd>${esc(i.hostname)}</dd><dt>Agent</dt><dd>${esc(i.version)}</dd><dt>Device ID</dt><dd class="mono small">${esc(i.fingerprint.slice(0, 16).match(/.{4}/g).join('-').toUpperCase())}</dd></dl>
-        ${i.page_size !== 4096 ? `<div class="warn"><b>This kernel uses ${i.page_size / 1024} KB memory pages.</b> The Rust server hangs on it (some Raspberry Pi kernels use it by default), and needs the 4 KB kernel.
+        ${i.page_size !== 4096 ? `<div class="warn"><b>This kernel uses ${i.page_size / 1024} KB memory pages.</b> Steam and the Rust server need 4 KB ones (some Raspberry Pi kernels use 16 KB by default).
           <div class="row" style="margin-top:12px"><button class="btn" data-fixpage>Switch to the 4 KB kernel</button><span class="muted small fixpage-state"></span></div></div>` : ''}`;
       const fb = $('[data-fixpage]', body);
       if (fb) fb.onclick = async () => {
@@ -1367,15 +1365,11 @@ function wizard(fp) {
         ${w.mode === 'full' && has(c, 'allow_full') ? '<p class="muted small">The last step asks for a command on the device itself, with its sudo password, once: nobody can get this much access from a manager alone.</p>' : ''}`;
       $$('[data-mode]', body).forEach((b) => (b.onclick = () => { w.mode = b.dataset.mode; if (w.mode === 'server' && w.kind === 'none') w.kind = null; render(); }));
     } else if (w.step === 2) {
-      const arm = isArm(i);
+      const old = isArm(i) && !has(c, 'rust_arm');
       body.innerHTML = `<h2>Which game server?</h2>
-        <p class="muted small" style="margin:0">This device is ${arm ? `ARM (${esc(i.arch)}): Rust runs through the Ferrite package` : `x86-64: Rust runs natively, from Steam`}.</p>
         <div class="options">
-          ${arm
-            ? `<button class="option ${w.kind === 'install' ? 'on' : ''}" data-kind="install"><b>Install Rust (Ferrite) for ARM</b><span>Send the package made by build.sh on your PC (ferrite-arm64.tar.gz: the game, its ARM64 libraries, a map).</span></button>
-          <button class="option ${w.kind === 'existing' ? 'on' : ''}" data-kind="existing"><b>Rust already on the device</b><span>A ferrite-arm64 folder that's already there.</span></button>`
-            : `<button class="option ${w.kind === 'steam' ? 'on' : ''}" data-kind="steam"><b>Install Rust from Steam</b><span>The device downloads the official Linux server with SteamCMD (about 10 GB) and gets a start.sh and server.env.</span></button>
-          <button class="option ${w.kind === 'existing' ? 'on' : ''}" data-kind="existing"><b>Rust already on the device</b><span>A folder with RustDedicated in it.</span></button>`}
+          <button class="option ${w.kind === 'steam' ? 'on' : ''}" data-kind="steam" ${old ? 'disabled' : ''}><b>Install Rust from Steam</b><span>${old ? 'Update the agent first: this one can’t run Rust on ARM.' : `The device downloads the official Linux server with SteamCMD (about 10 GB${isArm(i) ? `, its ${ARM_BRANCH} branch` : ''}) and gets a start.sh and server.env.`}</span></button>
+          <button class="option ${w.kind === 'existing' ? 'on' : ''}" data-kind="existing" ${old ? 'disabled' : ''}><b>Rust already on the device</b><span>A folder with RustDedicated in it.</span></button>
           <button class="option ${w.kind === 'other' ? 'on' : ''}" data-kind="other"><b>Another program</b><span>Any server you start with a command.</span></button>
           <button class="option ${w.kind === 'none' ? 'on' : ''}" data-kind="none" ${w.mode === 'server' ? 'disabled title="Server-only mode needs a server"' : ''}><b>None for now</b><span>Just the device: stats and terminals.</span></button>
         </div>
@@ -1383,24 +1377,7 @@ function wizard(fp) {
       $$('[data-kind]', body).forEach((b) => (b.onclick = () => { if (!b.disabled) { w.kind = b.dataset.kind; render(); } }));
       const f = $('.kind-form', body);
       const common = `<div class="toggles" style="margin-top:16px"><label class="switch"><input type="checkbox" class="w-auto" ${w.autostart ? 'checked' : ''}> Start the server when the device starts</label><label class="switch"><input type="checkbox" class="w-crash" ${w.crash ? 'checked' : ''}> Restart it after a crash</label></div>${has(c, 'sandbox') ? '<label class="field">Security</label><div class="w-iso"></div>' : ''}`;
-      if (w.kind === 'install') {
-        f.innerHTML = `<div class="card">
-          ${w.installed ? `<p style="margin:0"><b>Installed</b> in <span class="mono small">${esc(w.installed.dir)}</span>${w.installed.maps?.length ? ` · map ${esc(w.installed.maps.map((m) => `${m.identity} (size ${m.size}, seed ${m.seed})`).join(', '))}` : ' · <span class="muted">no map in the package: add one before starting</span>'}</p>`
-            : `<div class="drop" data-drop><b>Drop ferrite-arm64.tar.gz here</b><br>or <button class="btn small" data-pick style="margin-top:8px">Choose the file…</button><div class="pkg-name" style="margin-top:8px">${w.pkg ? `<span class="mono small">${esc(w.pkg.name)}</span> · ${fmtBytes(w.pkg.size)}` : ''}</div></div>
-            <div class="form2"><div><label class="field">The server runs as</label><select class="w-user">${users(w.runAs)}</select></div><div><label class="field">Install into</label><input type="text" class="w-dest" value="${esc(w.dest)}"></div></div>
-            <p class="muted small">Needs about twice the package's size free while installing. The package is deleted from the device afterwards.</p>
-            <div class="install-progress" hidden><div class="progress"><i></i></div><div class="muted small install-line"></div></div>
-            <div class="row" style="margin-top:12px"><button class="btn primary" data-install ${w.pkg ? '' : 'disabled'}>Send and install</button></div>`}
-          ${common}</div>`;
-        const pick = $('[data-pick]', f);
-        if (pick) pick.onclick = async () => {
-          const p = await invoke('pick_file', { title: 'The Ferrite ARM64 package', extensions: ['gz', 'tgz'] });
-          if (p) { w.pkg = await invoke('local_file_info', { path: p }); render(); }
-        };
-        w.onDrop = async (path) => { try { w.pkg = await invoke('local_file_info', { path }); render(); } catch (e) { toast(String(e), true); } };
-        const inst = $('[data-install]', f);
-        if (inst) inst.onclick = () => installPackage(fp, w, el, render);
-      } else if (w.kind === 'steam') {
+      if (w.kind === 'steam') {
         f.innerHTML = `<div class="card">
           ${w.installed ? `<p style="margin:0"><b>Installed</b> in <span class="mono small">${esc(w.installed.dir)}</span>. After setup, its Settings have its ports, and its name, size and seed (in server.env).</p>`
             : `<div class="form2"><div><label class="field" style="margin-top:0">The server runs as</label><select class="w-user">${users(w.runAs)}</select></div><div><label class="field" style="margin-top:0">Install into</label><input type="text" class="w-sdir" value="${esc(w.dir)}"></div></div>
@@ -1411,7 +1388,7 @@ function wizard(fp) {
         const b = $('[data-steam]', f);
         if (b) b.onclick = () => installSteam(fp, w, el, render);
       } else if (w.kind === 'existing') {
-        f.innerHTML = `<div class="card"><label class="field" style="margin-top:0">${arm ? 'The ferrite-arm64 folder (with start.sh)' : 'The Rust server folder (with RustDedicated)'}</label><input type="text" class="w-dir" value="${esc(w.dir)}">
+        f.innerHTML = `<div class="card"><label class="field" style="margin-top:0">The Rust server folder (with RustDedicated)</label><input type="text" class="w-dir" value="${esc(w.dir)}">
           <label class="field">The server runs as</label><select class="w-user">${users(w.runAs)}</select>${common}</div>`;
       } else if (w.kind === 'other') {
         f.innerHTML = `<div class="card"><div class="form2"><div><label class="field" style="margin-top:0">Name</label><input type="text" class="w-sname" value="${esc(w.sname || 'Game server')}"></div><div><label class="field" style="margin-top:0">Runs as</label><select class="w-user">${users(w.runAs)}</select></div></div>
@@ -1448,7 +1425,6 @@ function wizard(fp) {
     const keep = () => {
       const g = (s) => $(s, el);
       if (g('.w-user')) w.runAs = g('.w-user').value;
-      if (g('.w-dest')) w.dest = g('.w-dest').value.trim();
       if (g('.w-sdir')) w.dir = g('.w-sdir').value.trim();
       if (g('.w-auto')) w.autostart = g('.w-auto').checked;
       if (g('.w-crash')) w.crash = g('.w-crash').checked;
@@ -1465,14 +1441,13 @@ function wizard(fp) {
       if (w.step === 1 && !w.mode) return err('Choose one.');
       if (w.step === 2) {
         if (!w.kind) return err('Choose one.');
-        if (w.kind === 'install' && !w.installed) return err('Send and install the package first.');
         if (w.kind === 'steam' && !w.installed) return err('Download and install the server first.');
         if (w.kind === 'existing') {
           try {
             const l = await req(fp, { op: 'list_dir', path: w.dir }, true);
             const has = (n) => l.entries.some((e) => e.name === n);
-            // a native server without a start.sh gets one when setup finishes
-            if (!has('start.sh') && !has('RustDedicated')) return err(isArm(c.info) ? `There's no start.sh in ${w.dir}.` : `There's no RustDedicated (or start.sh) in ${w.dir}.`);
+            // one without a start.sh gets it when setup finishes
+            if (!has('start.sh') && !has('RustDedicated')) return err(`There's no RustDedicated (or start.sh) in ${w.dir}.`);
           } catch (e) { return err(String(e)); }
         }
         if (w.kind === 'other' && (!w.odir || !w.cmd)) return err('The folder and the command are needed.');
@@ -1490,7 +1465,7 @@ function wizard(fp) {
 function describeServer(w) {
   if (w.kind === 'none') return 'none';
   if (w.kind === 'other') return `${w.sname || 'Game server'}: ${w.cmd} in ${w.odir}`;
-  return `${w.kind === 'steam' || (w.kind === 'existing' && !w.arm) ? 'Rust' : 'Rust (Ferrite)'} in ${w.installed?.dir || w.dir}`;
+  return `Rust in ${w.installed?.dir || w.dir}`;
 }
 
 function serverFromWizard(w) {
@@ -1500,12 +1475,11 @@ function serverFromWizard(w) {
     const command = (w.cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map((x) => x.replace(/^["']|["']$/g, ''));
     return { ...base, name: w.sname || 'Game server', dir: w.odir, command, ready_line: w.ready || null, rcon_port: null, game: 'custom', ports: [] };
   }
-  const native = w.kind === 'steam' || (w.kind === 'existing' && !w.arm);
   // ports: read from its server.env by the device (or the usual ones)
-  return { ...base, name: native ? 'Rust' : 'Rust (Ferrite)', dir: w.installed?.dir || w.dir, command: ['./start.sh'], ready_line: 'Server startup complete', rcon_port: 28016, game: native ? 'rust' : 'rust-ferrite', ports: [] };
+  return { ...base, name: 'Rust', dir: w.installed?.dir || w.dir, command: ['./start.sh'], ready_line: 'Server startup complete', rcon_port: 28016, game: 'rust', ports: [] };
 }
 
-/** x86-64: the device downloads the official Rust server with SteamCMD. */
+/** The device downloads the official Rust server with SteamCMD. */
 async function installSteam(fp, w, el, render) {
   const c = S.conn[fp];
   const prog = $('.install-progress', el);
@@ -1531,45 +1505,6 @@ async function installSteam(fp, w, el, render) {
     w.installed = result;
     w.dir = result.dir;
     toast('Rust server installed');
-    render();
-  } catch (e) {
-    line.textContent = '';
-    $('.wiz-err', el).textContent = String(e);
-    btn.disabled = false;
-  }
-}
-
-async function installPackage(fp, w, el, render) {
-  const c = S.conn[fp];
-  const prog = $('.install-progress', el);
-  const bar = $('.progress > i', el);
-  const line = $('.install-line', el);
-  const btn = $('[data-install]', el);
-  w.runAs = $('.w-user', el).value;
-  w.dest = $('.w-dest', el).value.trim();
-  btn.disabled = true;
-  prog.hidden = false;
-  const remote = `${w.dest.replace(/\/+$/, '')}/${w.pkg.name}`;
-  try {
-    await req(fp, { op: 'make_dir', path: w.dest });
-    const up = `u${Date.now()}`;
-    c.uploads[up] = ({ sent, total }) => { bar.style.width = `${(sent / total) * 100}%`; line.textContent = `Sending: ${fmtBytes(sent)} of ${fmtBytes(total)}`; };
-    await invoke('upload_file', { fingerprint: fp, local: w.pkg.path, remote, upload: up });
-    delete c.uploads[up];
-    line.textContent = 'Checked. Unpacking on the device…';
-    bar.style.width = '0%';
-    const { job } = await req(fp, { op: 'install_package', archive: remote, dest_parent: w.dest, user: w.runAs, delete_archive: true });
-    const result = await new Promise((resolve, reject) => {
-      followJob(c, job, (e) => {
-        if (e.progress != null) bar.style.width = `${e.progress * 100}%`;
-        if (e.line) line.textContent = e.line;
-        if (e.done) { delete c.jobs[job]; e.ok ? resolve(e.result) : reject(e.line || 'failed'); }
-      });
-    });
-    if (!result.has_start_sh) throw `The package unpacked into ${result.dir}, but there's no start.sh in it: is it the ferrite-arm64 package from build.sh?`;
-    w.installed = result;
-    w.dir = result.dir;
-    toast('Installed');
     render();
   } catch (e) {
     line.textContent = '';
@@ -1945,18 +1880,14 @@ async function main() {
   await T.event.listen('stream-closed', (e) => onStreamClosed(e.payload));
   await T.event.listen('devices-changed', () => refreshDevices());
   await T.event.listen('upload-progress', (e) => S.conn[e.payload.fp]?.uploads[e.payload.upload]?.(e.payload));
-  // files dropped on the window (Tauri gives their paths): the setup wizard takes a package this way
-  const dropTarget = () => { const c = S.conn[S.selected]; return c?.wiz?.step === 2 && c.wiz.kind === 'install' && !c.wiz.installed ? c.wiz : null; };
-  // ...and the Files tab uploads whatever is dropped on it, into the folder under the pointer; the Mods tab takes plugins
+  // files dropped on the window (Tauri gives their paths): the Files tab uploads them into the folder under the
+  // pointer; the Mods tab takes plugins
   await T.event.listen('tauri://drag-drop', (e) => {
-    const w = dropTarget();
-    $('[data-drop]')?.classList.remove('over');
-    if (w && e.payload?.paths?.[0]) return w.onDrop(e.payload.paths[0]);
     if (!modsDrop(e.payload?.paths)) filesDrop(e.payload?.paths, e.payload?.position);
   });
-  await T.event.listen('tauri://drag-enter', (e) => { if (dropTarget()) $('[data-drop]')?.classList.add('over'); else if (!modsDragOver()) filesDragOver(e.payload?.position); });
-  await T.event.listen('tauri://drag-over', (e) => { if (!dropTarget() && !modsDragOver()) filesDragOver(e.payload?.position); });
-  await T.event.listen('tauri://drag-leave', () => { $('[data-drop]')?.classList.remove('over'); filesDragLeave(); modsDragLeave(); });
+  await T.event.listen('tauri://drag-enter', (e) => { if (!modsDragOver()) filesDragOver(e.payload?.position); });
+  await T.event.listen('tauri://drag-over', (e) => { if (!modsDragOver()) filesDragOver(e.payload?.position); });
+  await T.event.listen('tauri://drag-leave', () => { filesDragLeave(); modsDragLeave(); });
   await refreshDevices();
   if (S.settings.startPage === 'last' && knownDevice(S.settings.lastDevice)) select(S.settings.lastDevice);
   else renderMain();

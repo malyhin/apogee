@@ -4,7 +4,7 @@
 
 /** What the device's agent can do (`info.features`); an older agent lists nothing. */
 const has = (c, f) => (c?.info.features || []).includes(f);
-const isRust = (x) => x && (x.game === 'rust' || x.game === 'rust-ferrite');
+const isRust = (x) => x && x.game === 'rust';
 const fmtWhen = (unix) => new Date(unix * 1000).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const fmtStamp = (unix) => new Date(unix * 1000).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const fmtIn = (unix) => { const s = unix - Date.now() / 1000; return s <= 60 ? 'in a moment' : `in ${fmtDur(s)}`; };
@@ -312,13 +312,11 @@ function renderMaint(fp) {
   if (!x || !isRust(x) || !(has(c, 'game_update') || has(c, 'wipe') || has(c, 'reach'))) { el.innerHTML = ''; return; }
   const m = ((c.maint = c.maint || {})[id] = c.maint[id] || {});
   const b = busyOf(c, id);
-  const native = x.game === 'rust';
   const u = m.update;
   const r = m.reach;
-  const brOpts = (u?.branches || []).filter((br) => !br.password);
   const cur = x.branch || 'public';
+  const brOpts = (u?.branches || []).filter((br) => !br.password && (branchRuns(c, br.name) || br.name === cur));
   const gameCard = has(c, 'game_update') ? `<div class="card"><h3>Game version</h3>
-    ${native ? `
       ${u ? `<dl class="kv"><dt>Installed</dt><dd>build <span class="mono">${esc(u.installed_build || '?')}</span> · ${esc(u.installed_branch)}</dd><dt>Newest</dt><dd>${u.latest_build ? `build <span class="mono">${esc(u.latest_build)}</span> on ${esc(u.branch)}` : `no build on ${esc(u.branch)}`}</dd></dl>
         <p class="small" style="margin:10px 0 0">${u.update_available ? `<b>${u.installed_branch !== u.branch ? `Switches to ${esc(u.branch)}` : 'An update is available'}.</b>` : '<span class="muted">Up to date.</span>'}</p>`
         : `<p class="muted small" style="margin:0">On the <b>${esc(cur)}</b> branch. ${m.updateErr ? `<span class="danger-text">${esc(m.updateErr)}</span>` : ''}</p>`}
@@ -326,8 +324,7 @@ function renderMaint(fp) {
       <div class="row" style="flex-wrap:nowrap"><select class="m-branch">${(brOpts.length ? brOpts : [{ name: cur }]).map((br) => `<option value="${esc(br.name)}" ${br.name === cur ? 'selected' : ''}>${esc(br.name)}${br.description ? ` · ${esc(br.description)}` : ''}${br.updated_unix ? ` · ${new Date(br.updated_unix * 1000).toLocaleDateString()}` : ''}</option>`).join('')}</select></div>
       <label class="switch" style="margin-top:12px"><input type="checkbox" class="m-bk" ${m.backupFirst !== false ? 'checked' : ''}> Back up the saves first</label>
       <div class="row" style="margin-top:12px"><button class="btn primary go" data-act="update" ${b ? 'disabled' : ''}>Update now</button><button class="btn" data-act="check" ${m.checking || b ? 'disabled' : ''}>${m.checking ? 'Checking…' : 'Check for updates'}</button></div>
-      ${instUp(c, id) ? '<p class="muted small" style="margin:8px 0 0">Updating restarts it.</p>' : ''}`
-      : '<p class="muted small" style="margin:0">Rust (Ferrite) updates come as a new package from build.sh on your PC: install it as a new instance, then copy the saves across (Backups → restore, or Files).</p>'}
+      ${instUp(c, id) ? '<p class="muted small" style="margin:8px 0 0">Updating restarts it.</p>' : ''}
   </div>` : '';
   const wipeCard = has(c, 'wipe') ? `<div class="card"><h3>Wipe</h3>
     <p class="muted small" style="margin:0 0 12px">A fresh map, and fresh blueprints if you want.</p>
@@ -429,9 +426,9 @@ function wipeDialog(fp, id) {
 }
 
 /**
- * Which map a wipe leaves: keep the current one, a random seed (servers that make their own maps), or a chosen
- * size and seed (from the maps already in the world's folder, or typed in). Ferrite can't make maps, so it only
- * offers the ones made for it. Returns a getter: { seed: 'keep' | 'random' | '123', size: number | null } or { error }.
+ * Which map a wipe leaves: keep the current one, a random seed, or a chosen size and seed (from the maps already in
+ * the world's folder, or typed in). Returns a getter: { seed: 'keep' | 'random' | '123', size: number | null } or
+ * { error }.
  */
 const MAP_SIZES = [2000, 2500, 3000, 3500, 4000, 4500, 5000];
 function mapPicker(box, fp, id, initial, onChange = null) {
@@ -444,7 +441,6 @@ function mapPicker(box, fp, id, initial, onChange = null) {
     if (mode === 'random') return { seed: 'random', size: size && size !== info.current.size ? size : null };
     if (!(seed >= 1 && seed <= 2147483647)) return { error: 'A seed is a number from 1 to 2147483647.' };
     if (!(size >= 1000 && size <= 6000)) return { error: 'A map is 1000 to 6000 in size.' };
-    if (!info.generates && !info.maps.some((x) => x.size === size && x.seed === seed)) return { error: `There’s no map of size ${size} with seed ${seed} for this server.` };
     return { seed: String(seed), size: size === info.current.size ? null : size };
   };
   const changed = () => onChange?.(value());
@@ -452,13 +448,6 @@ function mapPicker(box, fp, id, initial, onChange = null) {
   const draw = () => {
     if (!info) { box.innerHTML = '<p class="muted small" style="margin:0">Loading the maps…</p>'; return; }
     const others = info.maps.filter((x) => !(x.size === info.current.size && x.seed === info.current.seed));
-    if (!info.generates) {
-      box.innerHTML = `<select class="mp-pick"><option value="keep">Keep the current map (${esc(cur())})</option>${others.map((x) => `<option value="${x.size}:${x.seed}" ${mode === 'choose' && size === x.size && seed === x.seed ? 'selected' : ''}>Size ${x.size} · seed ${x.seed}</option>`).join('')}</select>
-        <div class="muted small" style="margin-top:6px">${others.length ? 'The maps in its world folder. ' : 'There’s no other map in its world folder. '}Rust (Ferrite) can’t make maps on the device: make one on your PC with <span class="mono">build.sh --map SIZE:SEED:IDENTITY</span> and copy it into the world folder (Files).</div>`;
-      const sel = $('.mp-pick', box);
-      sel.onchange = () => { if (sel.value === 'keep') mode = 'keep'; else { mode = 'choose'; [size, seed] = sel.value.split(':').map(Number); } changed(); };
-      return;
-    }
     box.innerHTML = `<div class="seg"><button data-mm="keep">Keep it</button><button data-mm="random">New random seed</button><button data-mm="choose">Choose</button></div>
       <div class="muted small" style="margin-top:6px">Now: ${esc(cur())}.</div>
       <div class="mp-choose" ${mode === 'keep' ? 'hidden' : ''} style="margin-top:10px">
@@ -478,8 +467,8 @@ function mapPicker(box, fp, id, initial, onChange = null) {
   };
   draw();
   req(fp, { op: 'list_maps', instance: id }, true)
-    .then((r) => { info = r; if (!info.generates && mode === 'random') mode = 'keep'; draw(); changed(); })
-    .catch((e) => { info = { current: {}, maps: [], generates: instOf(S.conn[fp], id)?.game === 'rust' }; draw(); box.insertAdjacentHTML('beforeend', `<div class="muted small" style="margin-top:6px">Couldn’t read the maps: ${esc(String(e))}</div>`); changed(); });
+    .then((r) => { info = r; draw(); changed(); })
+    .catch((e) => { info = { current: {}, maps: [] }; draw(); box.insertAdjacentHTML('beforeend', `<div class="muted small" style="margin-top:6px">Couldn’t read the maps: ${esc(String(e))}</div>`); changed(); });
   return value;
 }
 
@@ -646,7 +635,7 @@ function renderSchedules(fp) {
           <div class="muted small">${s.enabled && s.next_unix ? `Next: ${esc(fmtWhen(s.next_unix))} (${fmtIn(s.next_unix)})` : s.enabled ? '' : 'Off'}${s.last_unix ? ` · Last: ${ago(s.last_unix)} ago, ${esc(s.last_result || '')}` : ''}</div></div>
         <button class="ghost small" data-s="run">Run now</button><button class="ghost small" data-s="edit">Edit</button><button class="ghost small danger-text" data-s="delete">Delete</button>
       </div>`).join('')}</div>`
-    : `<div class="presets" style="margin-top:16px"><div class="side-label" style="padding:0 0 8px">Common ones</div><div class="grid">${SCHEDULE_PRESETS.filter((p) => !p.rust || isRust(x)).filter((p) => !p.native || x.game === 'rust').map((p) => `<button class="option preset" data-preset="${p.key}"><b>${esc(p.title)}</b><span>${esc(p.sub)}</span></button>`).join('')}</div></div>`}`;
+    : `<div class="presets" style="margin-top:16px"><div class="side-label" style="padding:0 0 8px">Common ones</div><div class="grid">${SCHEDULE_PRESETS.filter((p) => !p.rust || isRust(x)).map((p) => `<button class="option preset" data-preset="${p.key}"><b>${esc(p.title)}</b><span>${esc(p.sub)}</span></button>`).join('')}</div></div>`}`;
   $('[data-act=new]', el).onclick = () => scheduleDialog(fp, id, null);
   $$('[data-preset]', el).forEach((b) => (b.onclick = () => scheduleDialog(fp, id, presetSchedule(id, b.dataset.preset))));
   $$('.sched', el).forEach((row) => {
@@ -664,7 +653,7 @@ function renderSchedules(fp) {
 
 const SCHEDULE_PRESETS = [
   { key: 'restart', title: 'Daily restart', sub: 'Every day at 06:00, with warnings.' },
-  { key: 'update', title: 'Update when there’s one', sub: 'Every day at 05:30: only if Steam has a new build.', rust: true, native: true },
+  { key: 'update', title: 'Update when there’s one', sub: 'Every day at 05:30: only if Steam has a new build.', rust: true },
   { key: 'weekly', title: 'Weekly map wipe', sub: 'Thursdays at 19:00.', rust: true },
   { key: 'forced', title: 'Monthly forced wipe', sub: 'The first Thursday at 19:05, updated first, blueprints too.', rust: true },
   { key: 'backup', title: 'Backups', sub: 'Every 6 hours, saves only.' },
@@ -687,7 +676,7 @@ function scheduleDialog(fp, id, given) {
   const x = instOf(c, id);
   const s = structuredClone(given || { instance: id, enabled: true, action: { kind: 'restart' }, when: { time: '06:00', days: [] }, warn_minutes: [30, 10, 5, 1], warn_message: '' });
   const editing = !!s.id;
-  const kinds = Object.keys(ACTIONS).filter((k) => isRust(x) || !['wipe', 'update', 'check_update'].includes(k)).filter((k) => x.game === 'rust' || !['update', 'check_update'].includes(k));
+  const kinds = Object.keys(ACTIONS).filter((k) => isRust(x) || !['wipe', 'update', 'check_update'].includes(k));
   const m = modal(`<h2>${editing ? 'Edit the schedule' : 'New schedule'}</h2>
     <p class="muted" style="margin-top:0">For “${esc(x.name)}”, on the device’s clock.</p>
     <label class="field">Do</label><select class="s-kind">${kinds.map((k) => `<option value="${k}" ${k === s.action.kind ? 'selected' : ''}>${ACTIONS[k]}</option>`).join('')}</select>
@@ -706,7 +695,7 @@ function scheduleDialog(fp, id, given) {
   const chk = (k, label, def = false) => `<label class="switch" style="margin-top:10px"><input type="checkbox" data-a="${k}" ${a[k] ?? def ? 'checked' : ''}> ${label}</label>`;
   const drawOpts = () => {
     const k = a.kind;
-    optsBox.innerHTML = k === 'wipe' ? `<div class="toggles" style="flex-direction:column;align-items:flex-start;gap:0">${chk('blueprints', 'Blueprints too')}${x.game === 'rust' ? chk('update_first', 'Update the game first (forced wipes come with an update)') : ''}${chk('backup_first', 'Back up the saves first', true)}</div>
+    optsBox.innerHTML = k === 'wipe' ? `<div class="toggles" style="flex-direction:column;align-items:flex-start;gap:0">${chk('blueprints', 'Blueprints too')}${chk('update_first', 'Update the game first (forced wipes come with an update)')}${chk('backup_first', 'Back up the saves first', true)}</div>
         <label class="field">Map</label><div class="s-map"></div>`
       : k === 'update' ? `<div class="toggles" style="flex-direction:column;align-items:flex-start;gap:0">${chk('only_if_new', 'Only when there’s a new build (otherwise nothing happens)', true)}${chk('backup_first', 'Back up the saves first', true)}</div>`
       : k === 'backup' ? `<label class="field">What</label><select class="s-scope"><option value="saves">Saves and settings</option><option value="full" ${a.scope === 'full' ? 'selected' : ''}>Everything</option></select>`

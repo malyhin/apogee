@@ -271,9 +271,6 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .option span { color: var(--muted); font-size: 13px; }
 .option[disabled] { opacity: .45; cursor: default; }
 .wiz-foot { display: flex; gap: 8px; margin-top: 24px; align-items: center; }
-.drop { border: 1px dashed var(--border-strong); border-radius: 12px; padding: 24px; text-align: center; color: var(--muted); background: var(--panel-2); transition: border-color .15s var(--ease), background .15s var(--ease); }
-.drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
-.drop b { color: var(--text); font-weight: 500; }
 .progress { height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; margin: 12px 0 8px; }
 .progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s var(--ease); }
 .form2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }

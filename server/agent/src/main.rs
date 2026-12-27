@@ -76,7 +76,7 @@ impl Agent {
 }
 
 /// What this agent can do (AgentInfo.features): a manager offers only these.
-const FEATURES: [&str; 19] = ["sandbox", "allow_full", "limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start", "mods", "clear_alerts", "file_search"];
+const FEATURES: [&str; 20] = ["sandbox", "allow_full", "limits", "history", "identity", "agent_update", "backups", "game_update", "wipe", "schedules", "alerts", "reach", "players", "diagnostics", "install_branch", "update_on_start", "mods", "rust_arm", "clear_alerts", "file_search"];
 
 fn os_name() -> String {
     std::fs::read_to_string("/etc/os-release")

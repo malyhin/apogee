@@ -13,8 +13,9 @@ network, pairs with them, and gives you everything in one window.
 - **Looking after Rust servers:** backups and restores, game updates on the branch you choose, wipes (keeping
   the map or choosing another), schedules with in-game warnings, the players and the chat, and a check of
   whether players can reach the server.
-- **Mods for Rust servers** (x86-64): install [Carbon](https://carbonmod.gg) with a click, drop plugins onto the
-  window, switch them on and off, go back to the version before, and change Carbon's settings.
+- **Mods for Rust servers**, on Unity and on the new engine (Ferrite): install [Carbon](https://carbonmod.gg)
+  with a click, drop plugins onto the window, switch them on and off, go back to the version before, and change
+  Carbon's settings.
 - **Alerts** to Discord or any webhook, and as Windows notifications: crashes, servers that don't come back,
   failed tasks, a full disk, a hot device.
 - **Sandbox:** a server that's broken into reaches its own folder and the internet, not the rest of the device or your
@@ -23,8 +24,8 @@ network, pairs with them, and gives you everything in one window.
 - **Server consoles** and **system terminals**, in tabs; console logs kept on the device, searchable.
 - **Files:** browse and search, drop files in from Windows, download as a zip, move, rename, unpack, a trash with undo, and a
   built-in editor (the one VS Code uses).
-- **Setup in the app:** pick a game server (Rust via Steam on x86-64, or the Ferrite package on ARM) and how much
-  Apogee may do on the device.
+- **Setup in the app:** pick a game server (Rust from Steam, on x86-64 and on ARM) and how much Apogee may do on
+  the device.
 - **Signed updates** for the app and the agent, from GitHub releases, with an automatic rollback.
 - **Themes:** presets, or your own colours, gradients, pictures and CSS ([how](docs/ThemeGuide.md)).
 - **Safe by design:** pairing with a code shown on the device, pinned TLS on both sides, passwords, and an audit
